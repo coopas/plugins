@@ -1,5 +1,6 @@
 /target
 /dist
+/feather/native/target
 /shader-background/native/target
 /mention-avatars/native/target
 /show-all-message-buttons/native/target

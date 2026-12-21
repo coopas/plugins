@@ -1,0 +1,31 @@
+[package]
+name    = "feather-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Built on its own: the plugins around it are wasm, this runs inside Discord.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[target.'cfg(windows)'.dependencies]
+serde      = { features = [ "derive" ], version = "1" }
+serde_json = "1"
+sha2       = "0.10"
+zip        = { default-features = false, features = [ "deflate" ], version = "2" }
+windows-sys = { features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_UI_WindowsAndMessaging",
+], version = "0.61" }
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "s"
+strip         = true
+# The exported functions catch panics at the FFI boundary.
+panic = "unwind"

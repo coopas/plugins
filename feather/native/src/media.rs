@@ -1,0 +1,90 @@
+use std::path::Path;
+
+/// How a file gets smaller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+   /// A still or animated picture.
+   Image,
+   Video,
+   Audio,
+   /// Anything else, which only an archive can shrink.
+   Other,
+}
+
+impl Kind {
+   pub fn of(path: &Path) -> Self {
+      let extension = path
+         .extension()
+         .and_then(|extension| extension.to_str())
+         .map_or_else(String::new, str::to_ascii_lowercase);
+      match extension.as_str() {
+         "jpg" | "jpeg" | "png" | "apng" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic"
+         | "avif" => Self::Image,
+         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" | "3gp" => Self::Video,
+         "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" | "aiff" => Self::Audio,
+         _ => Self::Other,
+      }
+   }
+
+   /// What the compressed copy of `name` is called. An archive keeps the
+   /// whole name, so the file inside is recognizable from the outside.
+   pub fn output_name(self, name: &str) -> String {
+      let extension = match self {
+         Self::Image => "webp",
+         Self::Video => "mp4",
+         Self::Audio => "ogg",
+         Self::Other => return format!("{name}.zip"),
+      };
+      let stem = Path::new(name)
+         .file_stem()
+         .and_then(|stem| stem.to_str())
+         .unwrap_or(name);
+      format!("{stem}.{extension}")
+   }
+}
+
+/// Seconds in a Matroska `DURATION` tag like `00:01:02.345000000`, which
+/// videos recorded in a browser carry in place of a container duration.
+pub fn clock_seconds(clock: &str) -> Option<f64> {
+   let mut parts = clock.trim().splitn(3, ':');
+   let hours: f64 = parts.next()?.parse().ok()?;
+   let minutes: f64 = parts.next()?.parse().ok()?;
+   let seconds: f64 = parts.next()?.parse().ok()?;
+   Some(hours.mul_add(3600.0, minutes.mul_add(60.0, seconds)))
+}
+
+#[cfg(test)]
+mod tests {
+   use std::path::Path;
+
+   use super::{
+      Kind,
+      clock_seconds,
+   };
+
+   #[test]
+   fn sorts_by_extension_ignoring_case() {
+      assert_eq!(Kind::of(Path::new("shot.PNG")), Kind::Image);
+      assert_eq!(Kind::of(Path::new("dance.gif")), Kind::Image);
+      assert_eq!(Kind::of(Path::new("clip.MoV")), Kind::Video);
+      assert_eq!(Kind::of(Path::new("song.flac")), Kind::Audio);
+      assert_eq!(Kind::of(Path::new("report.pdf")), Kind::Other);
+      assert_eq!(Kind::of(Path::new("index.ts")), Kind::Other);
+      assert_eq!(Kind::of(Path::new("no_extension")), Kind::Other);
+   }
+
+   #[test]
+   fn names_the_compressed_copy() {
+      assert_eq!(Kind::Video.output_name("trip.final.mov"), "trip.final.mp4");
+      assert_eq!(Kind::Image.output_name("dance.gif"), "dance.webp");
+      assert_eq!(Kind::Other.output_name("report.pdf"), "report.pdf.zip");
+   }
+
+   #[test]
+   fn reads_matroska_duration_tags() {
+      assert_eq!(clock_seconds("00:01:02.500000000"), Some(62.5));
+      assert_eq!(clock_seconds("1:00:00"), Some(3600.0));
+      assert_eq!(clock_seconds("62.5"), None);
+      assert_eq!(clock_seconds("garbage"), None);
+   }
+}
