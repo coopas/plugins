@@ -75,3 +75,56 @@ fn ensure_fits(path: &Path, target: u64) -> Result<()> {
       Err(Error::TooLarge)
    }
 }
+
+#[cfg(test)]
+mod tests {
+   use std::{
+      ffi::OsString,
+      fs,
+   };
+
+   use super::{
+      compress,
+      tools,
+   };
+   use crate::media::Kind;
+
+   /// Every kind ffmpeg handles, from a generated file to one that fits.
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn shrinks_real_media() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-media", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let tools = tools().expect("ffmpeg");
+      for (name, source, target) in [
+         ("clip.avi", "testsrc2=s=1080x1920:d=4", 400_000),
+         (
+            "photo.png",
+            "nullsrc=s=1500x1501:d=0.04,geq=random(1)*255",
+            200_000,
+         ),
+         ("dance.gif", "testsrc2=s=400x300:d=2:r=10", 60_000),
+         ("song.wav", "anoisesrc=d=20", 100_000),
+      ] {
+         let input = dir.join(name);
+         let mut args = ["-f", "lavfi", "-i", source, "-q:v", "1"]
+            .map(OsString::from)
+            .to_vec();
+         args.push(input.clone().into());
+         tools.run(args, |_| {}).expect(name);
+         assert!(
+            fs::metadata(&input).expect(name).len() > target,
+            "{name} is too small to test"
+         );
+         let kind = Kind::of(&input);
+         let output = dir.join(format!("out-{}", kind.output_name(name)));
+         let output = compress(kind, &input, &output, target).expect(name);
+         let size = fs::metadata(&output).expect(name).len();
+         assert!(size > 0 && size <= target, "{name} came out at {size}");
+         if name == "dance.gif" {
+            assert!(tools.frames(&output).expect(name) > 1, "{name} stood still");
+         }
+      }
+      let _ = fs::remove_dir_all(dir);
+   }
+}

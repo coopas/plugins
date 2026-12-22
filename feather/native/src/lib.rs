@@ -3,21 +3,22 @@
 //! Discord hands the plugin, all on threads of its own. The plugin polls
 //! `status` and talks to Discord.
 
-#![cfg(any(test, windows))]
+#![cfg(any(test, windows, target_os = "linux"))]
 
 mod budget;
-#[cfg(windows)] mod dirs;
-#[cfg(windows)] mod error;
-#[cfg(windows)] mod ffmpeg;
-#[cfg(windows)] mod http;
-#[cfg(windows)] mod job;
+#[cfg(any(windows, target_os = "linux"))] mod dirs;
+#[cfg(any(windows, target_os = "linux"))] mod error;
+#[cfg(any(windows, target_os = "linux"))] mod ffmpeg;
+#[cfg(any(windows, target_os = "linux"))] mod http;
+#[cfg(any(windows, target_os = "linux"))] mod job;
 mod media;
-#[cfg(windows)] mod picker;
-#[cfg(windows)] mod strategy;
+#[cfg(any(windows, target_os = "linux"))] mod picker;
+#[cfg(any(windows, target_os = "linux"))] mod strategy;
 
-#[cfg(windows)] pub use exports::*;
+#[cfg(any(windows, target_os = "linux"))]
+pub use exports::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod exports {
    use std::{
       ffi::c_void,

@@ -29,6 +29,18 @@ pub fn scratch() -> Result<PathBuf> {
    Ok(env::temp_dir().join("sunbird-feather"))
 }
 
+#[cfg(target_os = "linux")]
+pub fn data() -> Result<PathBuf> {
+   linux_data(|name| env::var_os(name)).ok_or_else(|| Error::Failed("HOME is not set".to_owned()))
+}
+
+/// Where compressed files go, emptied before and after each job. Not in
+/// `/tmp`, which is often kept in memory and shared with other users.
+#[cfg(target_os = "linux")]
+pub fn scratch() -> Result<PathBuf> {
+   Ok(data()?.join("scratch"))
+}
+
 /// feather's folder in Sunbird's home on Linux, which sits in Discord's data
 /// folder. `var` looks up an environment variable.
 #[cfg(any(test, target_os = "linux"))]

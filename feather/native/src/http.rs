@@ -1,7 +1,13 @@
 //! Downloads and uploads over HTTPS, reporting progress to the job.
 
+#[cfg(target_os = "linux")] mod linux;
 #[cfg(windows)] mod windows;
 
+#[cfg(target_os = "linux")]
+pub use linux::{
+   download,
+   upload,
+};
 #[cfg(windows)]
 pub use windows::{
    download,

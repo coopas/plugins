@@ -1,8 +1,8 @@
 //! ffmpeg and ffprobe from a pinned build for each system, downloaded the first
 //! time a job needs them and checked against its SHA-256.
 
-#[cfg(windows)]
-#[path = "ffmpeg/windows.rs"]
+#[cfg_attr(windows, path = "ffmpeg/windows.rs")]
+#[cfg_attr(target_os = "linux", path = "ffmpeg/linux.rs")]
 mod system;
 
 use std::{
