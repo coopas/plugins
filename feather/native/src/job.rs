@@ -28,6 +28,7 @@ use serde::Serialize;
 
 use crate::{
    budget,
+   dirs,
    error::{
       Error,
       Result,
@@ -117,11 +118,6 @@ fn job() -> MutexGuard<'static, Job> {
    JOB.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Where compressed files go, emptied before and after each job.
-fn scratch() -> PathBuf {
-   std::env::temp_dir().join("sunbird-feather")
-}
-
 pub fn status() -> Status {
    job().status.clone()
 }
@@ -163,7 +159,7 @@ pub fn reset() -> Result<(), &'static str> {
    job.output = None;
    drop(job);
    // Nothing in it is worth keeping, and a missing folder is the goal.
-   let _ = fs::remove_dir_all(scratch());
+   let _ = dirs::scratch().map(fs::remove_dir_all);
    Ok(())
 }
 
@@ -244,7 +240,7 @@ fn prepare(limit: u64, owner: usize) -> Result<(PathBuf, File)> {
       }));
    }
    let kind = Kind::of(&input);
-   let dir = scratch();
+   let dir = dirs::scratch()?;
    fs::create_dir_all(&dir)?;
    let output = strategy::compress(
       kind,

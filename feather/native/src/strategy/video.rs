@@ -16,7 +16,10 @@ use crate::{
       Error,
       Result,
    },
-   ffmpeg::Tools,
+   ffmpeg::{
+      NULL_DEVICE,
+      Tools,
+   },
    job,
 };
 
@@ -89,7 +92,7 @@ fn arguments(plan: &VideoPlan, pass: u8, input: &Path, output: &Path, log: &Path
    args.extend(video);
    args.push(log.into());
    if pass == 1 {
-      args.extend(["-an", "-f", "null", "NUL"].map(OsString::from));
+      args.extend(["-an", "-f", "null", NULL_DEVICE].map(OsString::from));
       return args;
    }
    if plan.audio_kbps > 0 {

@@ -6,6 +6,7 @@
 #![cfg(any(test, windows))]
 
 mod budget;
+#[cfg(windows)] mod dirs;
 #[cfg(windows)] mod error;
 #[cfg(windows)] mod ffmpeg;
 #[cfg(windows)] mod http;
@@ -28,9 +29,11 @@ mod exports {
    };
 
    use serde::Deserialize;
-   use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-   use crate::job;
+   use crate::{
+      job,
+      picker,
+   };
 
    /// The [`Api`] version this library reads.
    const ABI_VERSION: u32 = 1;
@@ -94,9 +97,7 @@ mod exports {
       unsafe {
          answer(arg, len, reply, slot, |arg| {
             let request: Compress = parse(arg)?;
-            // Discord's window is in front: the user just ran the command.
-            let owner = GetForegroundWindow().addr();
-            job::compress(request.limit, owner).map_err(str::to_owned)
+            job::compress(request.limit, picker::owner()).map_err(str::to_owned)
          });
       }
    }

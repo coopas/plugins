@@ -1,5 +1,9 @@
-//! ffmpeg and ffprobe from a pinned Windows build, downloaded the first time a
-//! job needs them and checked against its SHA-256.
+//! ffmpeg and ffprobe from a pinned build for each system, downloaded the first
+//! time a job needs them and checked against its SHA-256.
+
+#[cfg(windows)]
+#[path = "ffmpeg/windows.rs"]
+mod system;
 
 use std::{
    cell::Cell,
@@ -18,15 +22,11 @@ use std::{
       BufReader,
       Read,
    },
-   os::windows::process::CommandExt,
    path::{
       Path,
       PathBuf,
    },
-   process::{
-      Command,
-      Stdio,
-   },
+   process::Stdio,
    thread,
 };
 
@@ -35,8 +35,10 @@ use sha2::{
    Digest,
    Sha256,
 };
+pub use system::NULL_DEVICE;
 
 use crate::{
+   dirs,
    error::{
       Error,
       Result,
@@ -49,16 +51,8 @@ use crate::{
    media,
 };
 
-/// Gyan Doshi's essentials build, which has libx264, libwebp and libopus.
-const URL: &str =
-   "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip";
-const SHA256: &str = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
-/// Where the executables sit inside the archive.
-const BIN: &str = "ffmpeg-9.1-essentials_build/bin";
-/// The folder under Sunbird's own, so uninstalling Sunbird removes it.
-const FOLDER: &str = "Sunbird/feather/ffmpeg-9.1";
-/// `CREATE_NO_WINDOW`, so no console flashes over Discord.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The folder under feather's own.
+const FOLDER: &str = "ffmpeg-9.1";
 
 pub struct Tools {
    ffmpeg:  PathBuf,
@@ -134,48 +128,25 @@ impl ProbeOutput {
 impl Tools {
    /// The tools, downloading them first when they are missing.
    pub fn install() -> Result<Self> {
-      let local = std::env::var_os("LOCALAPPDATA")
-         .filter(|local| !local.is_empty())
-         .ok_or_else(|| Error::Failed("LOCALAPPDATA is not set".to_owned()))?;
-      let dir = Path::new(&local).join(FOLDER);
+      let dir = dirs::data()?.join(FOLDER);
       let tools = Self {
-         ffmpeg:  dir.join("ffmpeg.exe"),
-         ffprobe: dir.join("ffprobe.exe"),
+         ffmpeg:  dir.join(system::FFMPEG),
+         ffprobe: dir.join(system::FFPROBE),
       };
       if tools.ffmpeg.is_file() && tools.ffprobe.is_file() {
          return Ok(tools);
       }
       job::enter(Phase::Preparing);
       fs::create_dir_all(&dir)?;
-      let archive = dir.join("download.zip");
-      let installed = http::download(URL, &archive)
+      let archive = dir.join(system::ARCHIVE);
+      let installed = http::download(system::URL, &archive)
          .and_then(|()| verify(&archive))
-         .and_then(|()| tools.extract(&archive));
+         .and_then(|()| system::extract(&archive, [&tools.ffmpeg, &tools.ffprobe]));
       // The archive is only a step on the way, kept neither on success nor
       // failure.
       let _ = fs::remove_file(&archive);
       installed?;
       Ok(tools)
-   }
-
-   fn extract(&self, archive: &Path) -> Result<()> {
-      let mut zip = zip::ZipArchive::new(File::open(archive)?)
-         .map_err(|err| Error::Failed(format!("the ffmpeg download is damaged: {err}")))?;
-      for target in [&self.ffmpeg, &self.ffprobe] {
-         let name = target
-            .file_name()
-            .and_then(OsStr::to_str)
-            .unwrap_or_default();
-         let mut entry = zip
-            .by_name(&format!("{BIN}/{name}"))
-            .map_err(|err| Error::Failed(format!("the ffmpeg download has no {name}: {err}")))?;
-         // Written aside and renamed, so a half-written executable never looks
-         // installed.
-         let partial = target.with_extension("partial");
-         io::copy(&mut entry, &mut File::create(&partial)?)?;
-         fs::rename(&partial, target)?;
-      }
-      Ok(())
    }
 
    pub fn probe(&self, input: &Path) -> Result<Probe> {
@@ -215,7 +186,15 @@ impl Tools {
       let mut args = vec![OsString::from("-i"), input.into()];
       args.extend(
          [
-            "-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-f", "null", "NUL",
+            "-map",
+            "0:v:0?",
+            "-map",
+            "0:a:0?",
+            "-c",
+            "copy",
+            "-f",
+            "null",
+            NULL_DEVICE,
          ]
          .map(OsString::from),
       );
@@ -241,12 +220,11 @@ impl Tools {
    }
 
    fn ffprobe(&self, args: &[&str], input: &Path) -> Result<Vec<u8>> {
-      let output = Command::new(&self.ffprobe)
+      let output = system::command(&self.ffprobe)
          .args(["-v", "error"])
          .args(args)
          .arg(input)
          .stdin(Stdio::null())
-         .creation_flags(CREATE_NO_WINDOW)
          .output()?;
       if !output.status.success() {
          return Err(Error::Failed(format!(
@@ -264,7 +242,7 @@ impl Tools {
       I: IntoIterator<Item = S>,
       S: AsRef<OsStr>,
    {
-      let mut child = Command::new(&self.ffmpeg)
+      let mut child = system::command(&self.ffmpeg)
          .args([
             "-hide_banner",
             "-nostdin",
@@ -279,7 +257,6 @@ impl Tools {
          .stdin(Stdio::null())
          .stdout(Stdio::piped())
          .stderr(Stdio::piped())
-         .creation_flags(CREATE_NO_WINDOW)
          .spawn()?;
       // Drained on its own thread so a chatty ffmpeg never blocks on a full
       // pipe.
@@ -337,7 +314,7 @@ fn verify(archive: &Path) -> Result<()> {
       let _ = write!(hex, "{byte:02x}");
       hex
    });
-   if hex != SHA256 {
+   if hex != system::SHA256 {
       return Err(Error::Failed(
          "the ffmpeg download doesn't match its pinned SHA-256".to_owned(),
       ));
