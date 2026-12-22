@@ -22,6 +22,11 @@ jobs:
             run: |
               cargo +stable test --locked --target $TARGET
               mkdir out; cp $(cargo +stable test --locked --target $TARGET --no-run --message-format=json | jq -r 'select(.executable != null) | .executable') out/tests
+          - name: red
+            run: |
+              sed -i 's/answer.is_pending() \&\&/false \&\&/' src/picker/portal.rs
+              git diff --exit-code src/picker/portal.rs && exit 1
+              ! timeout 60 cargo +stable test --locked --target $TARGET goes_away
           - name: build
             run: |
               cargo +stable build --locked --release --target $TARGET
@@ -36,7 +41,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component clippy --target $TARGET
       - run: ${{ matrix.run }}
         working-directory: feather/native
-      - if: matrix.name != 'clippy'
+      - if: matrix.name == 'test' || matrix.name == 'build'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: feather-${{ matrix.name }}
@@ -70,7 +75,7 @@ jobs:
             (${{ matrix.get }}) >/dev/null 2>&1
             ldd --version | head -1
             python3 /f/drive.py /f/libfeather_native.so - 0
-            /f/tests --include-ignored 2>&1 | grep -v "\.\.\. ok$"'
+            /f/tests --include-ignored'
 
   dialog:
     needs: check

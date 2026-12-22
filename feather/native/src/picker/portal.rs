@@ -12,6 +12,7 @@ use std::{
       self,
       RecvTimeoutError,
    },
+   task::Poll,
    thread,
    time::Duration,
 };
@@ -39,6 +40,7 @@ use crate::error::{
    Result,
 };
 
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
 /// How long the portal may take to start and open its window.
 const START: Duration = Duration::from_secs(30);
 
@@ -79,7 +81,7 @@ async fn ask(bus: &Connection) -> zbus::Result<Option<PathBuf>> {
    let options = HashMap::<&str, Variant<'_>>::new();
    let _: OwnedObjectPath = bus
       .call_method(
-         Some("org.freedesktop.portal.Desktop"),
+         Some(PORTAL),
          "/org/freedesktop/portal/desktop",
          Some("org.freedesktop.portal.FileChooser"),
          "OpenFile",
@@ -88,9 +90,24 @@ async fn ask(bus: &Connection) -> zbus::Result<Option<PathBuf>> {
       .await?
       .body()
       .deserialize()?;
-   let answer = poll_fn(|cx| Pin::new(&mut answers).poll_next(cx))
-      .await
-      .ok_or_else(|| zbus::Error::Failure("the portal went away".to_owned()))??;
+   // A portal that goes away never answers. Only from here on, since it may
+   // have started just for this.
+   let rule = zbus::MatchRule::builder()
+      .msg_type(Type::Signal)
+      .interface("org.freedesktop.DBus")
+      .member("NameOwnerChanged")
+      .add_arg(PORTAL)
+      .build()?;
+   let mut departures = MessageStream::for_match_rule(rule, bus, None).await?;
+   let answer = poll_fn(|cx| {
+      let answer = Pin::new(&mut answers).poll_next(cx);
+      if answer.is_pending() && Pin::new(&mut departures).poll_next(cx).is_ready() {
+         return Poll::Ready(None);
+      }
+      answer
+   })
+   .await
+   .ok_or_else(|| zbus::Error::Failure("the portal went away".to_owned()))??;
    let (code, mut results): (u32, HashMap<String, OwnedVariant>) = answer.body().deserialize()?;
    match code {
       0 => {},
@@ -129,6 +146,8 @@ mod tests {
          Path,
          PathBuf,
       },
+      thread,
+      time::Duration,
    };
 
    use zbus::{
@@ -144,13 +163,16 @@ mod tests {
    };
 
    use super::{
+      PORTAL,
       ask,
       path,
    };
 
+   const GONE: u32 = u32::MAX;
    const REQUEST: &str = "/org/freedesktop/portal/desktop/request/1_1/t";
 
-   /// A portal whose user has already answered with `code` and `uris`.
+   /// A portal whose user has already answered with `code` and `uris`, or that
+   /// goes away without an answer when `code` is `GONE`.
    struct Portal {
       code: u32,
       uris: Vec<&'static str>,
@@ -165,6 +187,21 @@ mod tests {
          _options: HashMap<String, OwnedVariant>,
          #[zbus(connection)] bus: &Connection,
       ) -> OwnedObjectPath {
+         let request = OwnedObjectPath::try_from(REQUEST).expect("a path");
+         if self.code == GONE {
+            let bus = bus.clone();
+            thread::spawn(move || {
+               thread::sleep(Duration::from_millis(300));
+               let _ = zbus::block_on(bus.emit_signal(
+                  None::<&str>,
+                  "/org/freedesktop/DBus",
+                  "org.freedesktop.DBus",
+                  "NameOwnerChanged",
+                  &(PORTAL, ":1.1", ""),
+               ));
+            });
+            return request;
+         }
          let results = HashMap::from([("uris", Variant::from(self.uris.clone()))]);
          bus.emit_signal(
             None::<&str>,
@@ -175,13 +212,13 @@ mod tests {
          )
          .await
          .expect("an answer sent");
-         OwnedObjectPath::try_from(REQUEST).expect("a path")
+         request
       }
    }
 
    fn answered(code: u32, uris: Vec<&'static str>) -> zbus::Result<Option<PathBuf>> {
       let (ours, theirs) = UnixStream::pair().expect("a connection");
-      let server = std::thread::spawn(move || {
+      let server = thread::spawn(move || {
          zbus::block_on(async {
             let bus = Builder::unix_stream(theirs)
                .server(Guid::generate())
@@ -214,6 +251,11 @@ mod tests {
       assert!(matches!(answered(1, vec![]), Ok(None)));
       assert!(answered(2, vec![]).is_err());
       assert!(answered(0, vec![]).is_err());
+   }
+
+   #[test]
+   fn a_portal_that_goes_away_is_a_failure() {
+      assert!(answered(GONE, vec![]).is_err());
    }
 
    #[test]
