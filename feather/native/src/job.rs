@@ -338,7 +338,7 @@ fn start(limit: u64, owner: usize) -> Result<Phase> {
       return shrink(&picked, None);
    }
    if matches!(picked.kind, Kind::Video | Kind::Audio) {
-      strategy::check_length(&picked.path, picked.target)?;
+      strategy::check_length(picked.kind, &picked.path, picked.target)?;
    }
    if let Some(tools) = Tools::find() {
       return shrink(&picked, Some(&tools));

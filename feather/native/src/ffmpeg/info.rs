@@ -26,13 +26,15 @@ pub fn probe(text: &str) -> Option<Probe> {
       video:     None,
       has_audio: false,
    };
+   // Raw streams have no length to read, only a guess from their first moments.
+   let guessed = text.contains("Estimating duration from bitrate");
    for line in text[start..].lines().map(str::trim_start) {
       if let Some(rest) = line.strip_prefix("Duration: ") {
          probe.seconds = rest
             .split(',')
             .next()
             .and_then(media::clock_seconds)
-            .filter(|seconds| *seconds > 0.0);
+            .filter(|seconds| *seconds > 0.0 && !guessed);
       } else if line.starts_with("Stream #0:") {
          // Cover art is a picture, not a video.
          if let Some((_, video)) = line.split_once(": Video: ")

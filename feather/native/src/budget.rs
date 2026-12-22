@@ -4,13 +4,20 @@
 /// lands under it on the first try.
 const HEADROOM: f64 = 0.96;
 /// Below this, video is too blocky to be worth sending.
-const MIN_VIDEO_KBPS: u32 = 80;
+const MIN_VIDEO_KBPS: u32 = 90;
+/// How far retries may go under it. Encoders overshoot most at the lowest
+/// bitrates, and the longest video allowed must still come out.
+const MIN_RETRY_KBPS: u32 = 65;
+/// What Ogg's own bookkeeping takes, whatever the bitrate.
+const OGG_KBPS: u32 = 1;
 /// The least sound a video gets.
 const MIN_VIDEO_AUDIO_KBPS: u32 = 48;
 /// Below this, video stops at 30 frames a second.
 const SMOOTH_KBPS: u32 = 1000;
 /// Below this, Opus speech stops being intelligible.
 const MIN_AUDIO_KBPS: u32 = 16;
+/// How far a retry may go under it, for the last few percent.
+const MIN_RETRY_AUDIO_KBPS: u32 = 12;
 /// Opus is transparent for music well before this.
 const MAX_AUDIO_KBPS: u32 = 160;
 /// How much less a retry spends after an encode that came out too large.
@@ -47,7 +54,10 @@ impl VideoPlan {
          (true, 400..1500) => 96,
          (true, _) => 128,
       };
-      Self::with_video(total.checked_sub(audio_kbps)?, audio_kbps)
+      let video_kbps = total.checked_sub(audio_kbps)?;
+      (video_kbps >= MIN_VIDEO_KBPS)
+         .then(|| Self::with_video(video_kbps, audio_kbps))
+         .flatten()
    }
 
    /// The plan for a retry after this one came out too large.
@@ -57,8 +67,8 @@ impl VideoPlan {
 
    const fn with_video(video_kbps: u32, audio_kbps: u32) -> Option<Self> {
       let max_short_side = match video_kbps {
-         ..MIN_VIDEO_KBPS => return None,
-         MIN_VIDEO_KBPS..600 => 480,
+         ..MIN_RETRY_KBPS => return None,
+         MIN_RETRY_KBPS..600 => 480,
          600..1500 => 720,
          _ => 1080,
       };
@@ -80,7 +90,7 @@ pub fn longest(target: u64, has_video: bool, has_audio: bool) -> u32 {
    let least_kbps = match (has_video, has_audio) {
       (true, true) => MIN_VIDEO_KBPS + MIN_VIDEO_AUDIO_KBPS,
       (true, false) => MIN_VIDEO_KBPS,
-      (false, _) => MIN_AUDIO_KBPS,
+      (false, _) => MIN_AUDIO_KBPS + OGG_KBPS,
    };
    #[expect(clippy::cast_precision_loss, reason = "byte counts far below 2^52")]
    let bits = target as f64 * 8.0 * HEADROOM;
@@ -89,8 +99,18 @@ pub fn longest(target: u64, has_video: bool, has_audio: bool) -> u32 {
 
 /// The Opus bitrate for audio `seconds` long that fits in `target` bytes.
 pub fn audio_kbps(target: u64, seconds: f64) -> Option<u32> {
-   let kbps = kbps(target, seconds)?.min(MAX_AUDIO_KBPS);
+   let kbps = kbps(target, seconds)?
+      .checked_sub(OGG_KBPS)?
+      .min(MAX_AUDIO_KBPS);
    (kbps >= MIN_AUDIO_KBPS).then_some(kbps)
+}
+
+/// What to try after `kbps` came out at `size` bytes, over `target`.
+pub fn less_audio(kbps: u32, size: u64, target: u64) -> Option<u32> {
+   #[expect(clippy::cast_precision_loss, reason = "byte counts far below 2^52")]
+   let ratio = target as f64 / size as f64;
+   let less = scale(kbps, ratio * RETRY_FACTOR);
+   (less >= MIN_RETRY_AUDIO_KBPS).then_some(less)
 }
 
 /// One WebP encode of a picture.
@@ -224,7 +244,7 @@ mod tests {
       assert!(second.video_kbps < first.video_kbps);
       assert_eq!(second.audio_kbps, first.audio_kbps);
       let floor = std::iter::successors(Some(first), |plan| plan.smaller()).last();
-      assert!(floor.is_some_and(|plan| plan.video_kbps >= 80));
+      assert!(floor.is_some_and(|plan| plan.video_kbps >= 65));
    }
 
    #[test]
@@ -236,7 +256,7 @@ mod tests {
    #[test]
    fn audio_is_capped_and_floored() {
       assert_eq!(audio_kbps(100 * MIB, 60.0), Some(160));
-      assert_eq!(audio_kbps(10 * MIB, 600.0), Some(134));
+      assert_eq!(audio_kbps(10 * MIB, 600.0), Some(133));
       assert_eq!(audio_kbps(MIB, 3600.0), None);
    }
 
