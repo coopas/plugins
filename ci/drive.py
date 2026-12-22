@@ -27,7 +27,9 @@ while time.time() - start < 45:
         if w:
             x("windowactivate", "--sync", w[-1]); time.sleep(1)
             # Typed once: in GTK the first Return may only enter the folder.
-            if not typed: x("type", "--delay", "40", path); time.sleep(1)
+            if not typed:
+                # The slash opens the path field, which loses keys until it is up.
+                x("type", path[0]); time.sleep(1); x("type", "--delay", "40", path[1:]); time.sleep(1)
             subprocess.run(["import", "-window", "root", f"shot{int(time.time() - start)}.png"])
             x("key", "Return"); typed = time.time()
     if seen in ("ready", "failed", "cancelled"): break
