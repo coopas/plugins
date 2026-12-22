@@ -1,10 +1,9 @@
+#[path = "portal.rs"] mod portal;
+
 use std::{
    env,
    ffi::OsString,
-   io::{
-      ErrorKind,
-      Read,
-   },
+   io::Read,
    os::unix::ffi::OsStringExt,
    path::PathBuf,
    process::{
@@ -35,7 +34,7 @@ pub const fn owner() -> usize {
 }
 
 /// Asks for any file, None when the user cancels, with the same dialogs
-/// Sunbird opens on Linux.
+/// Sunbird opens on Linux, or else the way Discord does.
 pub fn pick(_owner: usize) -> Result<Option<PathBuf>> {
    let mut zenity = Command::new("zenity");
    zenity.args(["--file-selection", &format!("--title={TITLE}")]);
@@ -43,29 +42,48 @@ pub fn pick(_owner: usize) -> Result<Option<PathBuf>> {
    kdialog
       .args(["--title", TITLE, "--getopenfilename"])
       .arg(env::var_os("HOME").unwrap_or_else(|| "/".into()));
-   run(vec![zenity, kdialog], &job::cancelled)
+   run(vec![zenity, kdialog], &portal::pick, &job::cancelled)
 }
 
-/// Asks with the first of `dialogs` that is installed, closing it once
-/// `cancelled` fails.
-fn run(dialogs: Vec<Command>, cancelled: &dyn Fn() -> Result<()>) -> Result<Option<PathBuf>> {
+type Cancelled<'a> = &'a dyn Fn() -> Result<()>;
+
+/// Asks with the first of `dialogs` that works, closing it once `cancelled`
+/// fails, or with `portal` when none does.
+fn run(
+   dialogs: Vec<Command>,
+   portal: &dyn Fn(Cancelled<'_>) -> Result<Option<PathBuf>>,
+   cancelled: Cancelled<'_>,
+) -> Result<Option<PathBuf>> {
    for mut dialog in dialogs {
       dialog
          .stdin(Stdio::null())
          .stdout(Stdio::piped())
          .stderr(Stdio::null());
       match dialog.spawn() {
-         Ok(child) => return wait(child, cancelled),
-         Err(err) if err.kind() == ErrorKind::NotFound => {},
-         Err(err) => return Err(err.into()),
+         Ok(child) => {
+            match wait(child, cancelled) {
+               // It is installed but doesn't run here.
+               Err(Error::Failed(_)) => {},
+               answer => return answer,
+            }
+         },
+         // Not installed, or not runnable.
+         Err(_) => {},
       }
    }
-   Err(Error::Failed(
-      "there is no file picker, install zenity or kdialog".to_owned(),
-   ))
+   portal(cancelled).map_err(|err| {
+      match err {
+         Error::Cancelled => err,
+         _ => {
+            Error::Failed(format!(
+               "no file picker works, install zenity or kdialog ({err})"
+            ))
+         },
+      }
+   })
 }
 
-fn wait(mut dialog: Child, cancelled: &dyn Fn() -> Result<()>) -> Result<Option<PathBuf>> {
+fn wait(mut dialog: Child, cancelled: Cancelled<'_>) -> Result<Option<PathBuf>> {
    let status = loop {
       if let Err(why) = cancelled() {
          // It may have just closed on its own, which is just as good.
@@ -108,6 +126,7 @@ fn answer(success: bool, code: Option<i32>, mut stdout: Vec<u8>) -> Result<Optio
 mod tests {
    use std::{
       os::unix::ffi::OsStrExt,
+      path::PathBuf,
       process::Command,
       time::{
          Duration,
@@ -116,10 +135,18 @@ mod tests {
    };
 
    use super::{
+      Cancelled,
       answer,
       run,
    };
-   use crate::error::Error;
+   use crate::error::{
+      Error,
+      Result,
+   };
+
+   fn no_portal(_: Cancelled<'_>) -> Result<Option<PathBuf>> {
+      Err(Error::Failed("no bus".to_owned()))
+   }
 
    fn command(line: &[&str]) -> Command {
       let mut command = Command::new(line[0]);
@@ -156,13 +183,37 @@ mod tests {
    #[test]
    fn a_missing_dialog_falls_through_to_the_next() {
       let dialogs = vec![command(&["/nonexistent"]), command(&["echo", "/h/a"])];
-      let picked = run(dialogs, &|| Ok(())).expect("an answer");
+      let picked = run(dialogs, &no_portal, &|| Ok(())).expect("an answer");
       assert_eq!(picked, Some("/h/a".into()));
    }
 
    #[test]
+   fn a_broken_dialog_falls_through_to_the_next() {
+      let dialogs = vec![
+         command(&["sh", "-c", "exit 127"]),
+         command(&["echo", "/h/a"]),
+      ];
+      let picked = run(dialogs, &no_portal, &|| Ok(())).expect("an answer");
+      assert_eq!(picked, Some("/h/a".into()));
+   }
+
+   #[test]
+   fn without_a_dialog_the_portal_asks() {
+      let portal = |_: Cancelled<'_>| Ok(Some("/h/a".into()));
+      let picked = run(vec![command(&["/nonexistent"])], &portal, &|| Ok(()));
+      assert_eq!(picked.expect("an answer"), Some("/h/a".into()));
+   }
+
+   #[test]
+   fn a_cancel_is_final() {
+      let portal = |_: Cancelled<'_>| -> Result<Option<PathBuf>> { panic!("asked twice") };
+      let picked = run(vec![command(&["sh", "-c", "exit 1"])], &portal, &|| Ok(()));
+      assert!(matches!(picked, Ok(None)));
+   }
+
+   #[test]
    fn no_dialog_at_all_names_what_to_install() {
-      let why = run(vec![command(&["/nonexistent"])], &|| Ok(()))
+      let why = run(vec![command(&["/nonexistent"])], &no_portal, &|| Ok(()))
          .expect_err("no dialog")
          .to_string();
       assert!(why.contains("zenity") && why.contains("kdialog"), "{why}");
@@ -171,7 +222,9 @@ mod tests {
    #[test]
    fn cancelling_closes_the_dialog() {
       let started = Instant::now();
-      let result = run(vec![command(&["sleep", "30"])], &|| Err(Error::Cancelled));
+      let result = run(vec![command(&["sleep", "30"])], &no_portal, &|| {
+         Err(Error::Cancelled)
+      });
       assert!(matches!(result, Err(Error::Cancelled)));
       assert!(started.elapsed() < Duration::from_secs(2));
    }

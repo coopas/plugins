@@ -18,10 +18,13 @@ impl Kind {
          .and_then(|extension| extension.to_str())
          .map_or_else(String::new, str::to_ascii_lowercase);
       match extension.as_str() {
-         "jpg" | "jpeg" | "png" | "apng" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic"
-         | "avif" => Self::Image,
-         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" | "3gp" => Self::Video,
-         "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" | "aiff" => Self::Audio,
+         "jpg" | "jpeg" | "jfif" | "png" | "apng" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+         | "heic" | "heif" | "avif" => Self::Image,
+         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" | "3gp" | "mpg"
+         | "mpeg" | "mts" | "m2ts" | "ogv" => Self::Video,
+         "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus" | "wma" | "aiff" | "aif" => {
+            Self::Audio
+         },
          _ => Self::Other,
       }
    }
@@ -82,6 +85,9 @@ mod tests {
       assert_eq!(Kind::of(Path::new("dance.gif")), Kind::Image);
       assert_eq!(Kind::of(Path::new("clip.MoV")), Kind::Video);
       assert_eq!(Kind::of(Path::new("song.flac")), Kind::Audio);
+      assert_eq!(Kind::of(Path::new("saved.jfif")), Kind::Image);
+      assert_eq!(Kind::of(Path::new("camera.MTS")), Kind::Video);
+      assert_eq!(Kind::of(Path::new("old.mpg")), Kind::Video);
       assert_eq!(Kind::of(Path::new("report.pdf")), Kind::Other);
       assert_eq!(Kind::of(Path::new("index.ts")), Kind::Other);
       assert_eq!(Kind::of(Path::new("no_extension")), Kind::Other);

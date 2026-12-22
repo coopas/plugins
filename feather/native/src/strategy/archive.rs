@@ -43,12 +43,14 @@ pub fn compress(
    if zip(input, output, target, step)? {
       return Ok(output.to_owned());
    }
-   fs::remove_file(output)?;
+   // One that can't go yet, like while a virus scanner reads it, goes with the
+   // folder.
+   let _ = fs::remove_file(output);
    let output = output.with_extension("xz");
    if xz(input, &output, target, step)? {
       return Ok(output);
    }
-   fs::remove_file(output)?;
+   let _ = fs::remove_file(output);
    Err(Error::TooLarge)
 }
 
