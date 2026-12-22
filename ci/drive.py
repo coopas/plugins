@@ -18,15 +18,18 @@ if limit == 0:
 assert call("compress", {"limit": limit}) is None
 def x(*a): return subprocess.run(["xdotool", *a], capture_output=True, text=True).stdout.split()
 seen = None; typed = 0; start = time.time()
-while time.time() - start < 100:
+while time.time() - start < 45:
     s = json.loads(call("status"))
     if s["phase"] != seen: seen = s["phase"]; print(round(time.time() - start, 1), s, flush=True)
-    if seen == "picking" and time.time() - typed > 6:
+    if seen == "picking" and time.time() - typed > 4:
         w = x("search", "--onlyvisible", "--name", "Choose a file to compress")
+        print(round(time.time() - start, 1), "dialog", w, flush=True)
         if w:
-            time.sleep(1.5); x("windowactivate", "--sync", w[-1])
-            print("dialog", w, flush=True)
-            x("type", "--delay", "40", path); time.sleep(1); x("key", "Return"); typed = time.time()
+            x("windowactivate", "--sync", w[-1]); time.sleep(1)
+            # Typed once: in GTK the first Return may only enter the folder.
+            if not typed: x("type", "--delay", "40", path); time.sleep(1)
+            subprocess.run(["import", "-window", "root", f"shot{int(time.time() - start)}.png"])
+            x("key", "Return"); typed = time.time()
     if seen in ("ready", "failed", "cancelled"): break
     time.sleep(.1)
 assert seen == "ready", s
