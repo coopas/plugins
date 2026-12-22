@@ -48,7 +48,9 @@ fn split(url: &str) -> Result<(&str, &str)> {
       .ok_or_else(|| Error::Failed("only https addresses are allowed".to_owned()))?;
    let at = rest.find('/').unwrap_or(rest.len());
    let (host, path) = rest.split_at(at);
-   if host.is_empty() || host.contains(['@', ':']) {
+   // Parsers disagree on where a host with anything else in it ends.
+   let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-');
+   if host.is_empty() || !host.bytes().all(plain) {
       return Err(Error::Failed(format!("{url} has no plain host")));
    }
    Ok((host, if path.is_empty() { "/" } else { path }))
@@ -59,7 +61,8 @@ fn fraction(done: u64, total: u64) -> f64 {
    done as f64 / total as f64
 }
 
-/// Reports how much of `inner` was read, and fails once the job is cancelled.
+/// Reads `total` bytes of `inner`, or all of it when that is 0 for unknown,
+/// reporting progress and failing once the job is cancelled.
 #[cfg(any(test, target_os = "linux"))]
 struct Tracked<R> {
    inner: R,
@@ -71,11 +74,17 @@ struct Tracked<R> {
 impl<R: Read> Read for Tracked<R> {
    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
       job::cancelled().map_err(|_| io::Error::other("cancelled"))?;
-      let read = self.inner.read(buffer)?;
-      self.done += read as u64;
-      if self.total > 0 {
-         job::report(fraction(self.done, self.total));
+      if self.total == 0 {
+         return self.inner.read(buffer);
       }
+      let left = self.total - self.done;
+      let read = (&mut self.inner).take(left).read(buffer)?;
+      // Whoever was promised `total` bytes would ask for the rest forever.
+      if read == 0 && left > 0 && !buffer.is_empty() {
+         return Err(io::ErrorKind::UnexpectedEof.into());
+      }
+      self.done += read as u64;
+      job::report(fraction(self.done, self.total));
       Ok(read)
    }
 }

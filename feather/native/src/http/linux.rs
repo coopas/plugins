@@ -29,9 +29,6 @@ use crate::{
    job,
 };
 
-/// For a whole file, so a connection that went dead ends at some point.
-const BODY_TIMEOUT: Duration = Duration::from_mins(30);
-
 /// How long one read or write may take, which is also how long a cancel can go
 /// unnoticed on a dead connection.
 const IDLE: Duration = Duration::from_secs(30);
@@ -42,7 +39,7 @@ pub fn download(url: &str, path: &Path) -> Result<()> {
 }
 
 fn fetch(agent: &Agent, url: &str, path: &Path) -> Result<()> {
-   let mut response = agent.get(url).call().map_err(|err| failed(&err))?;
+   let mut response = conclude(agent.get(url).call(), job::cancelled())?;
    check(response.status())?;
    let total = response.body().content_length().unwrap_or(0);
    let mut body = Tracked {
@@ -84,28 +81,26 @@ fn send(agent: &Agent, url: &str, path: &Path) -> Result<()> {
       .header("Content-Type", "application/octet-stream")
       .header("Content-Length", total.to_string())
       .send(SendBody::from_reader(&mut body));
-   // A cancel surfaces as a failed read of the file.
-   job::cancelled()?;
-   check(sent.map_err(|err| failed(&err))?.status())
+   check(conclude(sent, job::cancelled())?.status())
 }
 
-fn agent(https_only: bool, _idle: Duration) -> Agent {
+fn agent(https_only: bool, idle: Duration) -> Agent {
    Agent::config_builder()
       .https_only(https_only)
       .http_status_as_error(false)
       .user_agent("Sunbird feather")
       .timeout_connect(Some(Duration::from_secs(15)))
       .timeout_recv_response(Some(Duration::from_mins(1)))
-      .timeout_send_body(Some(BODY_TIMEOUT))
-      .timeout_recv_body(Some(BODY_TIMEOUT))
+      .timeout_per_read(Some(idle))
+      .timeout_per_write(Some(idle))
       .build()
       .into()
 }
 
+/// A cancel often surfaces as a failed read or write, so it goes first.
 fn conclude<T>(result: Result<T, ureq::Error>, cancelled: Result<()>) -> Result<T> {
-   let value = result.map_err(|err| failed(&err))?;
    cancelled?;
-   Ok(value)
+   result.map_err(|err| failed(&err))
 }
 
 fn check(status: StatusCode) -> Result<()> {

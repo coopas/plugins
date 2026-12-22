@@ -33,14 +33,28 @@ impl Kind {
          Self::Image => "webp",
          Self::Video => "mp4",
          Self::Audio => "ogg",
-         Self::Other => return format!("{name}.zip"),
+         Self::Other => {
+            // Only something short is an extension worth keeping in sight.
+            return match name.rsplit_once('.') {
+               Some((stem, extension)) if extension.len() <= 16 => {
+                  format!("{}.{extension}.zip", shorten(stem))
+               },
+               _ => format!("{}.zip", shorten(name)),
+            };
+         },
       };
       let stem = Path::new(name)
          .file_stem()
          .and_then(|stem| stem.to_str())
          .unwrap_or(name);
-      format!("{stem}.{extension}")
+      format!("{}.{extension}", shorten(stem))
    }
+}
+
+/// `name` cut to 200 bytes: Linux stops at 255 for a whole name, and ffmpeg
+/// puts endings of its own on some.
+fn shorten(name: &str) -> &str {
+   &name[..name.floor_char_boundary(200)]
 }
 
 /// Seconds in a Matroska `DURATION` tag like `00:01:02.345000000`, which
