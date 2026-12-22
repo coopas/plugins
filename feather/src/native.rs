@@ -4,18 +4,33 @@
 use crate::{
    FromJson,
    ToJson,
-   sunbird::plugin::native,
+   sunbird::plugin::{
+      host::running_on,
+      native,
+      types::Platform,
+   },
 };
 
 /// The library, pinned by hash. Set when building, so a release and the
 /// library it was built with always match.
-const WINDOWS: Option<(&str, &str)> = match (
+const WINDOWS: Option<(&str, &str)> = pinned(
    option_env!("FEATHER_NATIVE_WINDOWS_X86_64_URL"),
    option_env!("FEATHER_NATIVE_WINDOWS_X86_64_SHA256"),
-) {
-   (Some(url), Some(sha256)) => Some((url, sha256)),
-   _ => None,
-};
+);
+const LINUX: Option<(&str, &str)> = pinned(
+   option_env!("FEATHER_NATIVE_LINUX_X86_64_URL"),
+   option_env!("FEATHER_NATIVE_LINUX_X86_64_SHA256"),
+);
+
+const fn pinned(
+   url: Option<&'static str>,
+   sha256: Option<&'static str>,
+) -> Option<(&'static str, &'static str)> {
+   match (url, sha256) {
+      (Some(url), Some(sha256)) => Some((url, sha256)),
+      _ => None,
+   }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, sunbird_sdk::FromJson)]
 pub enum Phase {
@@ -80,7 +95,12 @@ pub struct Library(u32);
 
 impl Library {
    pub async fn load() -> Result<Self, String> {
-      let (url, sha256) = WINDOWS.ok_or("this build has no native library")?;
+      let (url, sha256) = match running_on() {
+         Platform::Windows => WINDOWS,
+         Platform::Linux => LINUX,
+         _ => None,
+      }
+      .ok_or("this build has no native library")?;
       native::load(url.to_owned(), sha256.to_owned())
          .await
          .map(Self)

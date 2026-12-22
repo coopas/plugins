@@ -231,10 +231,10 @@ struct Feather;
    settings: Options,
    grants: [discord_write, native],
    description: "Adds /compress, which shrinks a picture, video or file to fit your upload limit and sends it",
-   version: "0.1.0",
+   version: "0.2.0",
    author: "coopas",
-   platform: ["windows-x86_64"],
-   warning: "Downloads and runs native code inside Discord to pick, compress and upload files. The first picture, video or audio file also downloads ffmpeg (about 120 MB).",
+   platform: ["windows-x86_64", "linux-x86_64"],
+   warning: "Downloads and runs native code inside Discord to pick, compress and upload files. The first picture, video or audio file also downloads ffmpeg (60 to 120 MB).",
 )]
 impl Plugin for Feather {
    async fn init() -> Result<(), String> {
