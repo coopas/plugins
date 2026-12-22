@@ -1,5 +1,5 @@
-//! The message body takes a share of the author's highest colored role on
-//! desktop. Phones only have a solid tint for the author and all text spans.
+//! Sunbird colors native desktop labels while their switches are on.
+//! Message text uses the portable decorator, including the solid mobile tint.
 
 use std::{
    cell::RefCell,
@@ -41,6 +41,7 @@ use sunbird_sdk::{
 };
 
 #[derive(sunbird_sdk::Settings)]
+#[expect(dead_code, reason = "the host reads the five role color switches")]
 struct Options {
    #[setting(
       key = "colorChatMessages",
@@ -48,14 +49,57 @@ struct Options {
       description = "Tint message text with the author's highest colored role",
       default = true
    )]
-   enabled:    bool,
+   enabled:     bool,
    #[setting(
       key = "messageSaturation",
       title = "Message saturation",
       description = "Share of the role color, from 0 to 100",
+      min = 0.0,
+      max = 100.0,
+      step = 1.0,
       default = 30.0
    )]
-   saturation: f64,
+   saturation:  f64,
+   #[setting(
+      key = "chatMentions",
+      title = "Chat mentions",
+      description = "Color user mentions in chat and supported message boxes",
+      default = true,
+      tweak = RoleColorMentions
+   )]
+   mentions:    bool,
+   #[setting(
+      key = "memberList",
+      title = "Member list",
+      description = "Color role headers in the member list",
+      default = true,
+      tweak = RoleColorMemberList
+   )]
+   member_list: bool,
+   #[setting(
+      key = "voiceUsers",
+      title = "Voice users",
+      description = "Color names in voice channels",
+      default = true,
+      tweak = RoleColorVoiceUsers
+   )]
+   voice_users: bool,
+   #[setting(
+      key = "reactorsList",
+      title = "Reactors list",
+      description = "Color names in the list of people who reacted",
+      default = true,
+      tweak = RoleColorReactors
+   )]
+   reactors:    bool,
+   #[setting(
+      key = "pollResults",
+      title = "Poll results",
+      description = "Color voters' names in poll results",
+      default = true,
+      tweak = RoleColorPollVoters
+   )]
+   voters:      bool,
 }
 
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
@@ -271,18 +315,18 @@ async fn resolve(generation: u64) {
    }
 }
 
-struct RoleColorMessages;
+struct RoleColorEverywhere;
 
 #[sunbird_sdk::plugin(
    tags: Hook,
    settings: Options,
    grants: [gateway],
-   description: "Tints chat messages with the author's highest colored role",
-   version: "0.1.0",
-   author: "403Denied, KingFish, lewisakura, AutumnVN, Kyuuhachi, jamesbt365 (Vencord)",
-   min_sunbird: "2026.12.15.0340",
+   description: "Colors mentions, role headers, voice users, reactions, poll voters and message text",
+   version: "0.2.0",
+   author: "403Denied, nrmu, KingFish, lewisakura, AutumnVN, Kyuuhachi, jamesbt365 (Vencord)",
+   min_sunbird: "2026.12.22.1445",
 )]
-impl Plugin for RoleColorMessages {
+impl Plugin for RoleColorEverywhere {
    async fn init() -> Result<(), String> {
       let place = if mobile() {
          settings::define(&[settings::Spec {
@@ -298,6 +342,9 @@ impl Plugin for RoleColorMessages {
          }]);
          Decoration::MessageContent
       } else {
+         if running_on() == Platform::Macos {
+            settings::define_page(&Options::specs()[..2]);
+         }
          Decoration::MessageText
       };
       let decorator = decorate(Hook::Tint.into(), place.name(), -100)?;
@@ -323,7 +370,10 @@ impl Plugin for RoleColorMessages {
       Ok(())
    }
 
-   async fn setting_changed(_key: OptionsKey, options: Options) {
+   async fn setting_changed(key: OptionsKey, options: Options) {
+      if !matches!(key, OptionsKey::Enabled | OptionsKey::Saturation) {
+         return;
+      }
       STATE.with_borrow_mut(|state| state.share = share(&options));
       reset();
    }
