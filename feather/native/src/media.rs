@@ -81,6 +81,19 @@ mod tests {
    }
 
    #[test]
+   fn shortens_names_linux_has_no_room_for() {
+      let title = "長".repeat(84);
+      let video = Kind::Video.output_name(&format!("{title}.mkv"));
+      assert_eq!(video, format!("{}.mp4", "長".repeat(66)));
+      // The file's own extension stays in sight.
+      let archive = Kind::Other.output_name(&format!("{title}.log"));
+      assert_eq!(archive, format!("{}.log.zip", "長".repeat(66)));
+      // No extension worth keeping.
+      let odd = Kind::Other.output_name(&format!("a.{}", "b".repeat(240)));
+      assert_eq!(odd, format!("a.{}.zip", "b".repeat(198)));
+   }
+
+   #[test]
    fn reads_matroska_duration_tags() {
       assert_eq!(clock_seconds("00:01:02.500000000"), Some(62.5));
       assert_eq!(clock_seconds("1:00:00"), Some(3600.0));

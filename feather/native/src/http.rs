@@ -3,6 +3,12 @@
 #[cfg(target_os = "linux")] mod linux;
 #[cfg(windows)] mod windows;
 
+#[cfg(any(test, target_os = "linux"))]
+use std::io::{
+   self,
+   Read,
+};
+
 #[cfg(target_os = "linux")]
 pub use linux::{
    download,
@@ -18,6 +24,7 @@ use crate::error::{
    Error,
    Result,
 };
+#[cfg(any(test, target_os = "linux"))] use crate::job;
 
 const CHUNK: usize = 1 << 20;
 /// Discord hands out signed Google Cloud Storage addresses for uploads.
@@ -52,9 +59,36 @@ fn fraction(done: u64, total: u64) -> f64 {
    done as f64 / total as f64
 }
 
+/// Reports how much of `inner` was read, and fails once the job is cancelled.
+#[cfg(any(test, target_os = "linux"))]
+struct Tracked<R> {
+   inner: R,
+   done:  u64,
+   total: u64,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl<R: Read> Read for Tracked<R> {
+   fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+      job::cancelled().map_err(|_| io::Error::other("cancelled"))?;
+      let read = self.inner.read(buffer)?;
+      self.done += read as u64;
+      if self.total > 0 {
+         job::report(fraction(self.done, self.total));
+      }
+      Ok(read)
+   }
+}
+
 #[cfg(test)]
 mod tests {
+   use std::io::{
+      self,
+      Read,
+   };
+
    use super::{
+      Tracked,
       split,
       upload_host,
    };
@@ -81,6 +115,37 @@ mod tests {
             .is_ok()
       );
       assert!(upload_host("https://storage.googleapis.com.evil.example/a").is_err());
+      // Some parsers end the host at these, and would go to evil.example.
+      assert!(upload_host("https://evil.example?.storage.googleapis.com").is_err());
+      assert!(upload_host("https://evil.example#.storage.googleapis.com").is_err());
+      assert!(upload_host("https://evil.example\\.storage.googleapis.com").is_err());
       assert!(upload_host("http://x.storage.googleapis.com/a").is_err());
+   }
+
+   fn tracked(content: &[u8], total: u64) -> io::Result<Vec<u8>> {
+      let mut read = Vec::new();
+      Tracked {
+         inner: content,
+         done: 0,
+         total,
+      }
+      .read_to_end(&mut read)?;
+      Ok(read)
+   }
+
+   #[test]
+   fn a_file_that_grew_is_sent_at_its_announced_size() {
+      assert_eq!(tracked(b"0123456789", 4).expect("a read"), b"0123");
+   }
+
+   #[test]
+   fn a_file_that_shrank_fails_at_once() {
+      let err = tracked(b"0123", 10).expect_err("it is short");
+      assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+   }
+
+   #[test]
+   fn an_unknown_size_reads_to_the_end() {
+      assert_eq!(tracked(b"0123", 0).expect("a read"), b"0123");
    }
 }
