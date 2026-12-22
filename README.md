@@ -5,6 +5,7 @@ Larger [Sunbird](https://github.com/sunbird-tools/sunbird) plugins, built here a
 | Plugin | Description |
 |---|---|
 | [`fakenitro`](fakenitro) | Unlocks Nitro stream quality, themes and app icons, sends custom emojis and stickers as links, and renders fake emojis, stickers, and GIFs as real ones |
+| [`feather`](feather) | Adds /compress, which shrinks a picture, video or file to fit your upload limit and sends it (Windows and Linux x64) |
 | [`gif-provider-switcher`](gif-provider-switcher) | Searches GIFs on Tenor, Giphy, or Klipy |
 | [`keyword-notify`](keyword-notify) | Notifies you when someone says one of your keywords or regexes in the servers you pick |
 | [`mention-avatars`](mention-avatars) | Shows avatars in user mentions and role icons in role mentions on Windows x64 and Apple silicon Macs |

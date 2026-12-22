@@ -34,6 +34,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "feather"
+version = "0.3.0"
+dependencies = [
+ "sunbird-sdk 0.8.4",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

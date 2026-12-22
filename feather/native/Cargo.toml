@@ -1,0 +1,54 @@
+[package]
+name    = "feather-native"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+# Built on its own: the plugins around it are wasm, this runs inside Discord.
+[workspace]
+
+[lib]
+crate-type = [ "cdylib" ]
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+liblzma    = { default-features = false, features = [ "static" ], version = "0.4.9" }
+serde      = { features = [ "derive" ], version = "1" }
+serde_json = "1"
+sha2       = "0.10"
+zip        = { default-features = false, features = [ "deflate" ], version = "2" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc             = "0.2"
+percent-encoding = "2"
+# ring and not aws-lc, ureq's default, whose C needs glibc 2.38 when built on a
+# recent system. Discord itself runs from 2.35 on.
+rustls = { default-features = false, features = [ "ring", "std", "tls12" ], version = "0.23" }
+tar    = { default-features = false, version = "0.4.47" }
+ureq   = { default-features = false, features = [ "rustls-no-provider", "rustls-webpki-roots" ], version = "3.6.0" }
+zbus   = { default-features = false, features = [ "default-rt" ], version = "6.8.0" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { default-features = false, features = [ "p2p", "service" ], version = "6.8.0" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_UI_Controls_Dialogs",
+  "Win32_UI_WindowsAndMessaging",
+], version = "0.61" }
+
+[profile.release]
+codegen-units = 1
+lto           = true
+opt-level     = "s"
+strip         = true
+# The exported functions catch panics at the FFI boundary.
+panic = "unwind"
+
+# Tests hash and unpack hundreds of megabytes.
+[profile.dev.package."*"]
+opt-level = 2
