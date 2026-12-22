@@ -7,13 +7,18 @@ use std::{
    },
 };
 
+use super::Made;
 use crate::{
    budget::ImageAttempt,
    error::{
       Error,
       Result,
    },
-   ffmpeg::Tools,
+   ffmpeg::{
+      NO_TAGS,
+      Tools,
+      source,
+   },
    job,
 };
 
@@ -21,13 +26,15 @@ use crate::{
 const MAX_SIDE: u32 = 16_383;
 /// Each guided by the last, so a few are enough.
 const ATTEMPTS: u32 = 6;
+/// Of each side, below which the loss shows.
+const ROUGH_SCALE: f64 = 0.5;
 
 /// WebP at lower quality, or smaller by about what it takes, until it fits.
 /// An animated picture stays animated.
-pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Result<()> {
+pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Result<Made> {
    let copy = plain_copy(input, output)?;
    let input = copy.as_deref().unwrap_or(input);
-   let animated = tools.frames(input)? > 1;
+   let animated = tools.animated(input)?;
    let decoded = if animated {
       None
    } else {
@@ -41,16 +48,24 @@ pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Resu
    } else {
       ("libwebp", ["-frames:v", "1", "-compression_level", "4"])
    };
+   // Only an animation takes long enough to follow.
+   let seconds = if animated {
+      tools.probe(input)?.seconds
+   } else {
+      None
+   };
    let mut attempt = ImageAttempt::FIRST;
    for done in 0..ATTEMPTS {
-      job::report(f64::from(done) / f64::from(ATTEMPTS));
+      if done > 0 {
+         job::next_try();
+      }
       let scale = attempt.scale;
       // Scaled, then fitted inside WebP's largest size with its shape kept.
       let filter = format!(
          "scale='max(1,min(iw*{scale:.4},{MAX_SIDE}))':'max(1,min(ih*{scale:.4},{MAX_SIDE}))':\
           force_original_aspect_ratio=decrease"
       );
-      let mut args = vec![OsString::from("-i"), input.into()];
+      let mut args = source(input);
       args.extend(
          [
             "-vf",
@@ -64,13 +79,22 @@ pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Resu
          .chain(options)
          .map(OsString::from),
       );
+      args.extend(NO_TAGS.map(OsString::from));
       // Named, or ffmpeg would take a `%d` in the output for a number.
       args.extend(["-f", "webp"].map(OsString::from));
       args.push(output.into());
-      tools.run(args, |_| {})?;
+      tools.run(args, |at| {
+         if let Some(seconds) = seconds {
+            job::report(at / seconds);
+         }
+      })?;
       let size = fs::metadata(output)?.len();
       if size <= target {
-         return Ok(());
+         return Ok(Made {
+            path:  output.to_owned(),
+            sides: None,
+            rough: scale < ROUGH_SCALE,
+         });
       }
       attempt = attempt.next(size, target).ok_or(Error::TooLarge)?;
    }
@@ -104,15 +128,9 @@ fn joined(tools: &Tools, input: &Path, output: &Path) -> Result<Option<PathBuf>>
       return Ok(None);
    }
    let png = output.with_file_name("joined.png");
-   let args = [
-      "-i".into(),
-      input.into(),
-      "-frames:v".into(),
-      "1".into(),
-      "-update".into(),
-      "1".into(),
-      png.clone().into(),
-   ];
-   tools.run::<_, OsString>(args, |_| {})?;
+   let mut args = source(input);
+   args.extend(["-frames:v", "1", "-update", "1"].map(OsString::from));
+   args.push(png.clone().into());
+   tools.run(args, |_| {})?;
    Ok(Some(png))
 }

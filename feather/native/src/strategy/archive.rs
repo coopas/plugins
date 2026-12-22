@@ -21,9 +21,12 @@ use zip::{
 };
 
 use super::fits;
-use crate::error::{
-   Error,
-   Result,
+use crate::{
+   error::{
+      Error,
+      Result,
+   },
+   job,
 };
 
 const CHUNK: usize = 1 << 20;
@@ -47,6 +50,7 @@ pub fn compress(
    // folder.
    let _ = fs::remove_file(output);
    let output = output.with_extension("xz");
+   job::next_try();
    if xz(input, &output, target, step)? {
       return Ok(output);
    }

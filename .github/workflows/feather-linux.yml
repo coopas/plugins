@@ -60,9 +60,10 @@ jobs:
           - { image: "debian:13", get: "apt-get update -q && apt-get install -qy python3" }
           - { image: "fedora:latest", get: "dnf install -qy python3" }
           - { image: "archlinux:latest", get: "pacman -Sy --noconfirm python" }
+          - { image: "archlinux:latest", get: "pacman -Syu --noconfirm python ffmpeg", own: "yes" }
           - { image: "opensuse/tumbleweed:latest", get: "zypper -nq install python3" }
           - { image: "rockylinux:9", get: "dnf install -qy python3" }
-    name: ${{ matrix.image }}
+    name: ${{ matrix.image }}${{ matrix.own && ' with ffmpeg' }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -75,7 +76,9 @@ jobs:
             (${{ matrix.get }}) >/dev/null 2>&1
             ldd --version | head -1
             python3 /f/drive.py /f/libfeather_native.so - 0
-            /f/tests --include-ignored'
+            /f/tests --include-ignored
+            ls /tmp/feather-test-data 2>/dev/null || echo "nothing downloaded"
+            [ -z "${{ matrix.own }}" ] || [ ! -e /tmp/feather-test-data ]'
 
   dialog:
     needs: check

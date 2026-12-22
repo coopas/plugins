@@ -9,6 +9,8 @@ pub enum Error {
    Cancelled,
    /// Even the smallest attempt came out over the limit.
    TooLarge,
+   /// It plays too long to fit, and how many seconds would.
+   TooLong(u32),
    Io(io::Error),
    /// A download, an upload or ffmpeg failed, and why.
    Failed(String),
@@ -19,6 +21,14 @@ impl fmt::Display for Error {
       match self {
          Self::Cancelled => f.write_str("cancelled"),
          Self::TooLarge => f.write_str("it can't get under the limit"),
+         Self::TooLong(seconds) => {
+            write!(
+               f,
+               "it is too long for your upload limit, which fits up to {} min {} s",
+               seconds / 60,
+               seconds % 60
+            )
+         },
          Self::Io(err) => err.fmt(f),
          Self::Failed(why) => f.write_str(why),
       }

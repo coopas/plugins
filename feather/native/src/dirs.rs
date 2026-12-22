@@ -16,6 +16,10 @@ use crate::error::{
 /// removes it.
 #[cfg(windows)]
 pub fn data() -> Result<PathBuf> {
+   if cfg!(test) {
+      // Tests leave an installed feather alone.
+      return Ok(env::temp_dir().join("feather-test-data"));
+   }
    env::var_os("LOCALAPPDATA")
       .filter(|local| !local.is_empty())
       .map(|local| PathBuf::from(local).join("Sunbird/feather"))
@@ -31,6 +35,10 @@ pub fn scratch() -> Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub fn data() -> Result<PathBuf> {
+   if cfg!(test) {
+      // Tests leave an installed feather alone.
+      return Ok(env::temp_dir().join("feather-test-data"));
+   }
    linux_data(|name| env::var_os(name)).ok_or_else(|| Error::Failed("HOME is not set".to_owned()))
 }
 

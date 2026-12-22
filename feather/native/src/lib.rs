@@ -8,11 +8,14 @@
 mod budget;
 #[cfg(any(windows, target_os = "linux"))] mod dirs;
 #[cfg(any(windows, target_os = "linux"))] mod error;
+mod estimate;
 #[cfg(any(windows, target_os = "linux"))] mod ffmpeg;
 #[cfg(any(windows, target_os = "linux"))] mod http;
 #[cfg(any(windows, target_os = "linux"))] mod job;
 mod media;
+mod mp4;
 #[cfg(any(windows, target_os = "linux"))] mod picker;
+#[cfg(any(windows, target_os = "linux"))] mod priority;
 #[cfg(any(windows, target_os = "linux"))] mod strategy;
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -99,6 +102,22 @@ mod exports {
          answer(arg, len, reply, slot, |arg| {
             let request: Compress = parse(arg)?;
             job::compress(request.limit, picker::owner()).map_err(str::to_owned)
+         });
+      }
+   }
+
+   /// Downloads ffmpeg for the picked file, once the user agreed to it. Replies
+   /// only when it refuses, with why.
+   ///
+   /// # Safety
+   ///
+   /// `arg`, `len`, `reply` and `slot` are the ones Sunbird passed.
+   #[unsafe(no_mangle)]
+   pub unsafe extern "C" fn install(arg: *const u8, len: usize, reply: Reply, slot: *mut c_void) {
+      // SAFETY: forwarded as Sunbird passed them.
+      unsafe {
+         answer(arg, len, reply, slot, |_| {
+            job::install().map_err(str::to_owned)
          });
       }
    }

@@ -3,7 +3,10 @@ use std::{
    path::Path,
 };
 
-use super::ensure_fits;
+use super::{
+   Made,
+   ensure_fits,
+};
 use crate::{
    budget,
    error::{
@@ -11,13 +14,18 @@ use crate::{
       Result,
    },
    ffmpeg::{
+      NO_TAGS,
       Probe,
       Tools,
+      source,
    },
    job,
 };
 
-pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Result<()> {
+/// Below this, music audibly suffers.
+const ROUGH_KBPS: u32 = 48;
+
+pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Result<Made> {
    encode(tools, &tools.probe(input)?, input, output, target)
 }
 
@@ -28,10 +36,11 @@ pub fn encode(
    input: &Path,
    output: &Path,
    target: u64,
-) -> Result<()> {
+) -> Result<Made> {
    let seconds = super::seconds(probe)?;
-   let kbps = budget::audio_kbps(target, seconds).ok_or(Error::TooLarge)?;
-   let mut args = vec![OsString::from("-i"), input.into()];
+   let kbps = budget::audio_kbps(target, seconds)
+      .ok_or_else(|| Error::TooLong(budget::longest(target, false, true)))?;
+   let mut args = source(input);
    args.extend(
       [
          "-map",
@@ -50,7 +59,13 @@ pub fn encode(
       ]
       .map(OsString::from),
    );
+   args.extend(NO_TAGS.map(OsString::from));
    args.push(output.into());
    tools.run(args, |at| job::report(at / seconds))?;
-   ensure_fits(output, target)
+   ensure_fits(output, target)?;
+   Ok(Made {
+      path:  output.to_owned(),
+      sides: None,
+      rough: kbps < ROUGH_KBPS,
+   })
 }

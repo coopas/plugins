@@ -22,6 +22,7 @@ use std::{
       },
    },
    thread,
+   time::Instant,
 };
 
 use serde::Serialize;
@@ -32,6 +33,11 @@ use crate::{
    error::{
       Error,
       Result,
+   },
+   estimate,
+   ffmpeg::{
+      self,
+      Tools,
    },
    http,
    media::Kind,
@@ -44,7 +50,9 @@ use crate::{
 pub enum Phase {
    Idle,
    Picking,
-   /// Downloading ffmpeg, the first time a job needs it.
+   /// Waiting for the user to agree to download ffmpeg.
+   Asking,
+   /// Downloading ffmpeg.
    Preparing,
    Compressing,
    Ready,
@@ -75,34 +83,76 @@ pub enum Reason {
 pub struct File {
    name:       String,
    size:       u64,
+   /// The size of the picked file.
+   original:   u64,
    compressed: bool,
+   /// The shorter side of a video, before and after.
+   #[serde(skip_serializing_if = "Option::is_none")]
+   sides:      Option<(u32, u32)>,
+   /// Whether it lost enough quality to notice.
+   rough:      bool,
+}
+
+/// The ffmpeg that would be downloaded.
+#[derive(Clone, Copy, Serialize)]
+pub struct Download {
+   source:    &'static str,
+   megabytes: u32,
 }
 
 #[derive(Clone, Serialize)]
 pub struct Status {
-   phase:    Phase,
-   /// From 0 to 1, within the phase.
-   progress: f32,
+   phase:        Phase,
+   /// From 0 to 1, within the try.
+   progress:     f32,
+   /// Counts from 1 within the phase, up each time a result was too large.
+   attempt:      u32,
    #[serde(skip_serializing_if = "Option::is_none")]
-   file:     Option<File>,
+   seconds_left: Option<u32>,
+   /// What the picked file is called.
    #[serde(skip_serializing_if = "Option::is_none")]
-   reason:   Option<Reason>,
+   name:         Option<String>,
    #[serde(skip_serializing_if = "Option::is_none")]
-   detail:   Option<String>,
+   download:     Option<Download>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   file:         Option<File>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   reason:       Option<Reason>,
+   #[serde(skip_serializing_if = "Option::is_none")]
+   detail:       Option<String>,
 }
 
 impl Status {
    const IDLE: Self = Self {
-      phase:    Phase::Idle,
-      progress: 0.0,
-      file:     None,
-      reason:   None,
-      detail:   None,
+      phase:        Phase::Idle,
+      progress:     0.0,
+      attempt:      1,
+      seconds_left: None,
+      name:         None,
+      download:     None,
+      file:         None,
+      reason:       None,
+      detail:       None,
    };
+}
+
+/// The file the user picked, too large to send as it is.
+#[derive(Clone)]
+struct Picked {
+   path:   PathBuf,
+   name:   String,
+   size:   u64,
+   kind:   Kind,
+   /// The most bytes it may come out at.
+   target: u64,
 }
 
 struct Job {
    status: Status,
+   /// When the current try started.
+   since:  Option<Instant>,
+   /// Kept while the user decides about ffmpeg.
+   picked: Option<Picked>,
    /// The file to upload: the picked one when it already fits, else the
    /// compressed copy.
    output: Option<PathBuf>,
@@ -110,6 +160,8 @@ struct Job {
 
 static JOB: Mutex<Job> = Mutex::new(Job {
    status: Status::IDLE,
+   since:  None,
+   picked: None,
    output: None,
 });
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -119,7 +171,14 @@ fn job() -> MutexGuard<'static, Job> {
 }
 
 pub fn status() -> Status {
-   job().status.clone()
+   let job = job();
+   let mut status = job.status.clone();
+   if status.phase.busy() {
+      status.seconds_left = job
+         .since
+         .and_then(|since| estimate::seconds_left(since.elapsed(), status.progress.into()));
+   }
+   status
 }
 
 pub fn cancel() {
@@ -135,9 +194,19 @@ pub fn cancelled() -> Result<()> {
 
 /// Moves the running job to `phase`.
 pub fn enter(phase: Phase) {
-   let status = &mut job().status;
-   status.phase = phase;
-   status.progress = 0.0;
+   let mut job = job();
+   job.status.phase = phase;
+   job.status.progress = 0.0;
+   job.status.attempt = 1;
+   job.since = Some(Instant::now());
+}
+
+/// Starts over, after a result that came out too large.
+pub fn next_try() {
+   let mut job = job();
+   job.status.progress = 0.0;
+   job.status.attempt += 1;
+   job.since = Some(Instant::now());
 }
 
 pub fn report(progress: f64) {
@@ -157,6 +226,7 @@ pub fn reset() -> Result<(), &'static str> {
    }
    job.status = Status::IDLE;
    job.output = None;
+   job.picked = None;
    drop(job);
    // Nothing in it is worth keeping, and a missing folder is the goal.
    let _ = dirs::scratch().map(fs::remove_dir_all);
@@ -167,13 +237,23 @@ pub fn reset() -> Result<(), &'static str> {
 /// an upload limit of `limit` bytes.
 pub fn compress(limit: u64, owner: usize) -> Result<(), &'static str> {
    reset()?;
-   begin(Phase::Picking, move || {
-      let (path, file) = prepare(limit, owner)?;
+   begin(Phase::Picking, move || start(limit, owner));
+   Ok(())
+}
+
+/// Downloads ffmpeg for the picked file and goes on with it.
+pub fn install() -> Result<(), &'static str> {
+   let picked = {
       let mut job = job();
-      job.output = Some(path);
-      job.status.file = Some(file);
-      drop(job);
-      Ok(Phase::Ready)
+      if job.status.phase != Phase::Asking {
+         return Err("nothing waits for ffmpeg");
+      }
+      job.picked.take().ok_or("no file is picked")?
+   };
+   begin(Phase::Preparing, move || {
+      let tools = Tools::install()?;
+      enter(Phase::Compressing);
+      shrink(&picked, Some(&tools))
    });
    Ok(())
 }
@@ -228,34 +308,71 @@ fn finish(result: Result<Phase>) {
    }
 }
 
-fn prepare(limit: u64, owner: usize) -> Result<(PathBuf, File)> {
-   let input = picker::pick(owner)?.ok_or(Error::Cancelled)?;
-   let name = file_name(&input);
-   let size = fs::metadata(&input)?.len();
+fn start(limit: u64, owner: usize) -> Result<Phase> {
+   let path = picker::pick(owner)?.ok_or(Error::Cancelled)?;
+   let name = file_name(&path);
+   let size = fs::metadata(&path)?.len();
    if size == 0 {
       return Err(Error::Failed("the file is empty".to_owned()));
    }
+   job().status.name = Some(name.clone());
    if size <= limit {
-      return Ok((input, File {
+      return Ok(ready(path, File {
          name,
          size,
+         original: size,
          compressed: false,
+         sides: None,
+         rough: false,
       }));
    }
-   let kind = Kind::of(&input);
+   enter(Phase::Compressing);
+   let picked = Picked {
+      kind: Kind::of(&path),
+      target: budget::target(limit),
+      path,
+      name,
+      size,
+   };
+   if picked.kind == Kind::Other {
+      return shrink(&picked, None);
+   }
+   if matches!(picked.kind, Kind::Video | Kind::Audio) {
+      strategy::check_length(&picked.path, picked.target)?;
+   }
+   if let Some(tools) = Tools::find() {
+      return shrink(&picked, Some(&tools));
+   }
+   let mut job = job();
+   job.picked = Some(picked);
+   job.status.download = Some(Download {
+      source:    ffmpeg::SOURCE,
+      megabytes: ffmpeg::MEGABYTES,
+   });
+   Ok(Phase::Asking)
+}
+
+fn shrink(picked: &Picked, tools: Option<&Tools>) -> Result<Phase> {
    let dir = dirs::scratch()?;
    fs::create_dir_all(&dir)?;
-   let output = strategy::compress(
-      kind,
-      &input,
-      &dir.join(kind.output_name(&name)),
-      budget::target(limit),
-   )?;
-   Ok((output.clone(), File {
-      name:       file_name(&output),
-      size:       fs::metadata(&output)?.len(),
+   let output = dir.join(picked.kind.output_name(&picked.name));
+   let made = strategy::compress(tools, picked.kind, &picked.path, &output, picked.target)?;
+   let file = File {
+      name:       file_name(&made.path),
+      size:       fs::metadata(&made.path)?.len(),
+      original:   picked.size,
       compressed: true,
-   }))
+      sides:      made.sides,
+      rough:      made.rough,
+   };
+   Ok(ready(made.path, file))
+}
+
+fn ready(path: PathBuf, file: File) -> Phase {
+   let mut job = job();
+   job.output = Some(path);
+   job.status.file = Some(file);
+   Phase::Ready
 }
 
 fn file_name(path: &Path) -> String {
