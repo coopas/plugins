@@ -39,8 +39,11 @@ pub fn compress(kind: Kind, input: &Path, output: &Path, target: u64) -> Result<
       Kind::Audio => audio::compress(&tools()?, input, output, target)?,
       Kind::Other => {
          job::enter(Phase::Compressing);
-         archive::compress(input, output)?;
-         ensure_fits(output, target)?;
+         return archive::compress(input, output, target, &|at| {
+            job::cancelled()?;
+            job::report(at);
+            Ok(())
+         });
       },
    }
    Ok(output.to_owned())
