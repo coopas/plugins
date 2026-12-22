@@ -209,9 +209,9 @@ dependencies = [
 
 [[package]]
 name = "role-color-everywhere"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
- "sunbird-sdk 0.8.4",
+ "sunbird-sdk 0.8.7",
 ]
 
 [[package]]
@@ -331,6 +331,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sunbird-sdk"
+version = "0.8.7"
+source = "git+https://github.com/sunbird-tools/sunbird?rev=5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05#5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05"
+dependencies = [
+ "sunbird-sdk-macros 0.8.7",
+ "talc",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "sunbird-sdk-macros"
 version = "0.8.4"
 source = "git+https://github.com/sunbird-tools/sunbird?rev=de415958b80111ed5f5f2e121dac14a74a66328b#de415958b80111ed5f5f2e121dac14a74a66328b"
@@ -370,6 +380,18 @@ dependencies = [
 name = "sunbird-sdk-macros"
 version = "0.8.5"
 source = "git+https://github.com/sunbird-tools/sunbird?rev=f4786588336869ee39e18f1ed2527e487df0bebe#f4786588336869ee39e18f1ed2527e487df0bebe"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn",
+]
+
+[[package]]
+name = "sunbird-sdk-macros"
+version = "0.8.7"
+source = "git+https://github.com/sunbird-tools/sunbird?rev=5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05#5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05"
 dependencies = [
  "proc-macro2",
  "quote",

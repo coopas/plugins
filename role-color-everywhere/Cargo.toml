@@ -1,6 +1,6 @@
 [package]
 name              = "role-color-everywhere"
-version           = "0.1.0"
+version           = "0.3.0"
 edition.workspace = true
 publish.workspace = true
 
@@ -8,4 +8,4 @@ publish.workspace = true
 crate-type = [ "cdylib" ]
 
 [dependencies]
-sunbird-sdk = { workspace = true }
+sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05" }
