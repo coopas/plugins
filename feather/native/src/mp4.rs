@@ -60,15 +60,14 @@ fn seconds(file: &mut File, start: u64, end: u64) -> Option<f64> {
    let version = bytes::<4>(file)?[0];
    let (scale, duration) = if version == 1 {
       bytes::<16>(file)?;
-      (
-         u32::from_be_bytes(bytes(file)?),
-         u64::from_be_bytes(bytes(file)?),
-      )
+      let scale = u32::from_be_bytes(bytes(file)?);
+      let duration = u64::from_be_bytes(bytes(file)?);
+      // All ones stands for unknown.
+      (scale, if duration == u64::MAX { 0 } else { duration })
    } else {
       bytes::<8>(file)?;
       let scale = u32::from_be_bytes(bytes(file)?);
       let duration = u32::from_be_bytes(bytes(file)?);
-      // All ones stands for unknown.
       let known = duration != u32::MAX;
       (scale, if known { duration.into() } else { 0 })
    };
@@ -176,6 +175,12 @@ mod tests {
       assert_eq!(read("zeros", &[0; 64]), None);
       assert_eq!(read("unknown", &header(1000, u32::MAX, &[])), None);
       assert_eq!(read("no-scale", &header(0, 10, &[])), None);
+      let mut long = vec![1; 1];
+      long.extend([0; 19]);
+      long.extend(1000u32.to_be_bytes());
+      long.extend(u64::MAX.to_be_bytes());
+      let long = atom(b"moov", &atom(b"mvhd", &long));
+      assert_eq!(read("unknown-long", &long), None);
       let whole = header(1000, 90_500, &[]);
       assert_eq!(read("cut", &whole[..whole.len() - 6]), None);
    }

@@ -71,11 +71,13 @@ pub fn compress(
 
 /// Refuses a video or recording that can't fit however it is encoded, when its
 /// header says so, before anything is downloaded for it.
-pub fn check_length(input: &Path, target: u64) -> Result<()> {
+pub fn check_length(kind: Kind, input: &Path, target: u64) -> Result<()> {
    let Some(movie) = mp4::read(input) else {
       return Ok(());
    };
-   let longest = budget::longest(target, movie.has_video, movie.has_audio);
+   // A picture track in a recording holds its chapters' covers.
+   let has_video = movie.has_video && kind == Kind::Video;
+   let longest = budget::longest(target, has_video, movie.has_audio);
    if movie.seconds >= f64::from(longest) + 1.0 {
       return Err(Error::TooLong(longest));
    }
@@ -94,14 +96,6 @@ fn fits(path: &Path, target: u64) -> Result<bool> {
    Ok(fs::metadata(path)?.len() <= target)
 }
 
-fn ensure_fits(path: &Path, target: u64) -> Result<()> {
-   if fits(path, target)? {
-      Ok(())
-   } else {
-      Err(Error::TooLarge)
-   }
-}
-
 #[cfg(test)]
 mod tests {
    use std::{
@@ -116,6 +110,7 @@ mod tests {
       compress,
    };
    use crate::{
+      budget,
       error::Error,
       ffmpeg::Tools,
       media::Kind,
@@ -341,11 +336,96 @@ mod tests {
       assert_eq!(made.sides, Some((720, 480)));
       // An MP4 says how long it is up front.
       assert!(matches!(
-         check_length(&made.path, 10_000),
+         check_length(Kind::Video, &made.path, 10_000),
          Err(Error::TooLong(0))
       ));
-      assert!(check_length(&made.path, 200_000).is_ok());
-      assert!(check_length(&input, 10_000).is_ok());
+      assert!(check_length(Kind::Video, &made.path, 200_000).is_ok());
+      assert!(check_length(Kind::Video, &input, 10_000).is_ok());
+      let _ = fs::remove_dir_all(dir);
+   }
+
+   /// The longest media said to fit does, though noise is the hardest there is.
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn the_longest_that_fits_does() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-longest", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let tools = tools();
+      let target = 400_000;
+      let audio = budget::longest(target, false, true);
+      let video = budget::longest(target, true, true);
+      let stereo = |seconds| {
+         format!(
+            "anoisesrc=c=pink:r=48000:s=1:d={seconds}[l];anoisesrc=c=pink:r=48000:s=2:\
+             d={seconds}[r];[l][r]join=inputs=2:channel_layout=stereo"
+         )
+      };
+      let picture = format!("testsrc2=s=854x480:r=30:d={video},noise=alls=40:allf=t");
+      for (name, sources) in [
+         ("long.flac", vec![stereo(audio)]),
+         ("long.mkv", vec![picture, stereo(video)]),
+      ] {
+         let input = dir.join(name);
+         let mut args = Vec::new();
+         for source in &sources {
+            args.extend(["-f", "lavfi", "-i", source].map(OsString::from));
+         }
+         args.extend(["-q:v", "5"].map(OsString::from));
+         args.push(input.clone().into());
+         tools.run(args, |_| {}).expect(name);
+         let kind = Kind::of(&input);
+         let output = dir.join(kind.output_name(name));
+         let made = compress(Some(tools), kind, &input, &output, target);
+         assert!(made.is_ok(), "{name}: {:?}", made.err());
+      }
+      let _ = fs::remove_dir_all(dir);
+   }
+
+   /// Raw AAC says nothing about its length, and ffmpeg guesses it from the
+   /// first moments.
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn measures_what_ffmpeg_only_guesses() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-guess", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let tools = tools();
+      let input = dir.join("quiet-start.aac");
+      let source = "aevalsrc='if(lt(t,20),0,random(0))':d=60";
+      let mut args = ["-f", "lavfi", "-i", source].map(OsString::from).to_vec();
+      args.push(input.clone().into());
+      tools.run(args, |_| {}).expect("a sound");
+      let seconds = tools.probe(&input).expect("a probe").seconds;
+      assert!(
+         seconds.is_some_and(|seconds| (seconds - 60.0).abs() < 1.0),
+         "{seconds:?}"
+      );
+      let _ = fs::remove_dir_all(dir);
+   }
+
+   /// Audiobooks carry their chapters' pictures as a video track.
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn an_audiobook_is_as_long_as_audio_may_be() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-book", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let input = dir.join("book.m4a");
+      let args = [
+         "-f",
+         "lavfi",
+         "-i",
+         "testsrc2=s=64x64:r=1:d=60",
+         "-f",
+         "lavfi",
+         "-i",
+         "anoisesrc=d=60",
+         "-f",
+         "mp4",
+      ];
+      let mut args = args.map(OsString::from).to_vec();
+      args.push(input.clone().into());
+      tools().run(args, |_| {}).expect("a book");
+      assert!(check_length(Kind::Audio, &input, 500_000).is_ok());
+      assert!(check_length(Kind::Video, &input, 500_000).is_err());
       let _ = fs::remove_dir_all(dir);
    }
 }

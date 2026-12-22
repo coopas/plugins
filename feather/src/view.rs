@@ -34,6 +34,7 @@ use crate::{
 const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2v6M8.5 5.5 12 9l3.5-3.5M4 12h16M12 22v-6M8.5 18.5 12 15l3.5 3.5" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 
 /// One moment of a job.
+#[derive(Clone)]
 pub struct Step {
    pub title:    String,
    pub subtitle: String,

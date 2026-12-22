@@ -138,7 +138,11 @@ fn arguments(
    args.push(log.into());
    if let Some(cap) = plan.max_fps {
       let most = capped(fps, cap).to_string();
-      args.extend(["-fpsmax", &most].map(OsString::from));
+      args.extend(["-fpsmax", &most, "-fps_mode", "cfr"].map(OsString::from));
+   } else {
+      // Left alone, the two passes keep different frames of a recording whose
+      // frame rate varies.
+      args.extend(["-fps_mode", "vfr"].map(OsString::from));
    }
    if pass == 1 {
       args.extend(["-an", "-f", "null", NULL_DEVICE].map(OsString::from));

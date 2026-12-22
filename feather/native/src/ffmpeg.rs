@@ -55,8 +55,8 @@ use crate::{
 
 /// What the folder of every build starts with, ahead of its hash.
 const FOLDER: &str = "ffmpeg-";
-/// Versions before this don't join pictures stored in tiles.
-const OLDEST: u32 = 8;
+/// Versions before this can't read animated `WebP`.
+const OLDEST: u32 = 9;
 /// What a build must be able to write.
 const ENCODERS: [&str; 5] = ["libx264", "aac", "libopus", "libwebp", "libwebp_anim"];
 /// The containers of the files feather takes. The rest stays shut: a playlist

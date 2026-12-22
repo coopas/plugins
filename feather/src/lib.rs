@@ -114,6 +114,15 @@ struct State {
    /// Shows progress where there is no panel.
    progress:  Option<ProgressDialog>,
    question:  Option<Mounted>,
+   /// What the user last saw of the job, to show again.
+   shown:     Option<Shown>,
+}
+
+#[derive(Clone)]
+enum Shown {
+   Progress(Step),
+   /// Whether to send the file of this name, and what became of it.
+   Question(String, Vec<String>),
 }
 
 thread_local! {
@@ -181,12 +190,14 @@ fn show(status: &Status) {
       return;
    }
    let step = step(status);
-   STATE.with_borrow(|state| {
+   STATE.with_borrow_mut(|state| {
       if let Some(panel) = &state.panel {
          panel.show(&step);
-      } else if let Some(dialog) = &state.progress {
+      }
+      if let Some(dialog) = &state.progress {
          dialog.update(&step);
       }
+      state.shown = Some(Shown::Progress(step));
    });
 }
 
@@ -218,7 +229,7 @@ async fn allow_ffmpeg(status: &Status) -> bool {
    let message = format!(
       "feather shrinks pictures, videos and audio with ffmpeg, a free program (GPL-3.0) that \
        isn't on this computer. Download it once from {}? It is {} MB, and checked against a fixed \
-       SHA-256 before it runs.\n\nIf you'd rather install ffmpeg 8 or newer yourself, feather \
+       SHA-256 before it runs.\n\nIf you'd rather install ffmpeg 9 or newer yourself, feather \
        uses that one.",
       download.source, download.megabytes
    );
@@ -261,6 +272,7 @@ async fn confirm(file: &File, started: u64) -> Result<(), Failure> {
       if let Some(panel) = &state.panel {
          panel.ask(&name, &lines[0]);
       }
+      state.shown = Some(Shown::Question(name.clone(), lines.clone()));
       state.panel.is_some()
    });
    if attentive || !has_panel {
@@ -273,7 +285,7 @@ async fn confirm(file: &File, started: u64) -> Result<(), Failure> {
       notify(
          &format!("{name} is ready to send"),
          Some(&format!(
-            "{}\nSend it from the panel above your name.",
+            "{}\nSend it from the panel above your name, or with /compress.",
             lines.join("\n")
          )),
          true,
@@ -288,6 +300,26 @@ async fn confirm(file: &File, started: u64) -> Result<(), Failure> {
    }
    STATE.with_borrow_mut(|state| state.question = None);
    Ok(())
+}
+
+/// Shows the running job again, in a dialog: the panel can be out of sight, and
+/// another plugin's dialog takes the place of ours. False before it has
+/// anything to show.
+fn show_again() -> bool {
+   let Some(shown) = STATE.with_borrow(|state| state.shown.clone()) else {
+      return false;
+   };
+   match shown {
+      Shown::Progress(step) => {
+         ProgressDialog::open(&step)
+            .map(|dialog| STATE.with_borrow_mut(|state| state.progress = Some(dialog)))
+      },
+      Shown::Question(name, lines) => {
+         view::confirm(&name, &lines, true)
+            .map(|question| STATE.with_borrow_mut(|state| state.question = Some(question)))
+      },
+   }
+   .is_ok()
 }
 
 /// Takes `request` on unless a file is under way.
@@ -319,8 +351,8 @@ fn check_cancelled() -> Result<(), Failure> {
 
 /// Shows `status`, in a dialog where there is no panel.
 fn open_progress(status: &Status) {
+   show(status);
    if STATE.with_borrow(|state| state.panel.is_some()) {
-      show(status);
       return;
    }
    match ProgressDialog::open(&step(status)) {
@@ -337,6 +369,7 @@ fn hide() {
       }
       state.progress = None;
       state.question = None;
+      state.shown = None;
    });
 }
 
@@ -423,7 +456,7 @@ struct Feather;
    version: "0.2.0",
    author: "coopas",
    platform: ["windows-x86_64", "linux-x86_64"],
-   warning: "Downloads and runs native code inside Discord to pick, compress and upload files. Pictures, videos and audio need ffmpeg, which it asks to download (65 to 120 MB) unless version 8 or newer is installed.",
+   warning: "Downloads and runs native code inside Discord to pick, compress and upload files. Pictures, videos and audio need ffmpeg, which it asks to download (65 to 120 MB) unless version 9 or newer is installed.",
 )]
 impl Plugin for Feather {
    async fn init() -> Result<(), String> {
@@ -462,7 +495,7 @@ impl Plugin for Feather {
          guild: place.guild,
          message: message(arguments),
       });
-      if !started {
+      if !started && !show_again() {
          return Outcome::Reply("feather is already working on a file.".to_owned());
       }
       Outcome::None
@@ -515,7 +548,7 @@ impl Plugin for Feather {
                guild: place.guild,
                message: String::new(),
             });
-            if !started {
+            if !started && !show_again() {
                toast("feather is already working on a file");
             }
          },
