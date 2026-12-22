@@ -38,6 +38,8 @@ pub enum Phase {
    Idle,
    #[json(rename = "picking")]
    Picking,
+   #[json(rename = "asking")]
+   Asking,
    #[json(rename = "preparing")]
    Preparing,
    #[json(rename = "compressing")]
@@ -67,17 +69,37 @@ pub enum Reason {
 pub struct File {
    pub name:       String,
    pub size:       u64,
+   /// The size of the picked file.
+   pub original:   u64,
    /// False when the picked file already fit.
    pub compressed: bool,
+   /// The shorter side of a video, before and after.
+   pub sides:      Option<Vec<u64>>,
+   /// Whether it lost enough quality to notice.
+   pub rough:      bool,
+}
+
+/// The ffmpeg that would be downloaded.
+#[derive(sunbird_sdk::FromJson)]
+pub struct Download {
+   pub source:    String,
+   pub megabytes: u64,
 }
 
 #[derive(sunbird_sdk::FromJson)]
 pub struct Status {
-   pub phase:    Phase,
-   pub progress: f64,
-   pub file:     Option<File>,
-   pub reason:   Option<Reason>,
-   pub detail:   Option<String>,
+   pub phase:        Phase,
+   /// From 0 to 1, within the try.
+   pub progress:     f64,
+   /// Counts from 1, up each time a result was too large.
+   pub attempt:      u64,
+   pub seconds_left: Option<u64>,
+   /// What the picked file is called.
+   pub name:         Option<String>,
+   pub download:     Option<Download>,
+   pub file:         Option<File>,
+   pub reason:       Option<Reason>,
+   pub detail:       Option<String>,
 }
 
 #[derive(sunbird_sdk::ToJson)]
@@ -110,6 +132,11 @@ impl Library {
    /// bytes.
    pub fn compress(self, limit: u64) -> Result<(), String> {
       self.act("compress", &Compress { limit }.to_json())
+   }
+
+   /// Downloads ffmpeg and goes on with the picked file.
+   pub fn install(self) -> Result<(), String> {
+      self.act("install", "")
    }
 
    /// Starts sending the ready file to Discord's upload address `url`.

@@ -18,6 +18,7 @@ sha2       = "0.10"
 zip        = { default-features = false, features = [ "deflate" ], version = "2" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc             = "0.2"
 percent-encoding = "2"
 # ring and not aws-lc, ureq's default, whose C needs glibc 2.38 when built on a
 # recent system. Discord itself runs from 2.35 on.
@@ -33,6 +34,9 @@ zbus = { default-features = false, features = [ "p2p", "service" ], version = "6
 windows-sys = { features = [
   "Win32_Foundation",
   "Win32_Networking_WinHttp",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
   "Win32_UI_Controls_Dialogs",
   "Win32_UI_WindowsAndMessaging",
 ], version = "0.61" }
@@ -44,3 +48,7 @@ opt-level     = "s"
 strip         = true
 # The exported functions catch panics at the FFI boundary.
 panic = "unwind"
+
+# Tests hash and unpack hundreds of megabytes.
+[profile.dev.package."*"]
+opt-level = 2

@@ -5,6 +5,10 @@
 const HEADROOM: f64 = 0.96;
 /// Below this, video is too blocky to be worth sending.
 const MIN_VIDEO_KBPS: u32 = 80;
+/// The least sound a video gets.
+const MIN_VIDEO_AUDIO_KBPS: u32 = 48;
+/// Below this, video stops at 30 frames a second.
+const SMOOTH_KBPS: u32 = 1000;
 /// Below this, Opus speech stops being intelligible.
 const MIN_AUDIO_KBPS: u32 = 16;
 /// Opus is transparent for music well before this.
@@ -28,6 +32,8 @@ pub struct VideoPlan {
    /// better on fewer pixels. Capping the shorter side keeps portrait video
    /// as sharp as landscape.
    pub max_short_side: u32,
+   /// At few bits, half the frames look better than twice the blocks.
+   pub max_fps:        Option<u32>,
 }
 
 impl VideoPlan {
@@ -37,7 +43,7 @@ impl VideoPlan {
       let total = kbps(target, seconds)?;
       let audio_kbps = match (has_audio, total) {
          (false, _) => 0,
-         (true, ..400) => 48,
+         (true, ..400) => MIN_VIDEO_AUDIO_KBPS,
          (true, 400..1500) => 96,
          (true, _) => 128,
       };
@@ -60,8 +66,25 @@ impl VideoPlan {
          video_kbps,
          audio_kbps,
          max_short_side,
+         max_fps: if video_kbps < SMOOTH_KBPS {
+            Some(30)
+         } else {
+            None
+         },
       })
    }
+}
+
+/// The seconds that fit in `target` bytes at the lowest quality.
+pub fn longest(target: u64, has_video: bool, has_audio: bool) -> u32 {
+   let least_kbps = match (has_video, has_audio) {
+      (true, true) => MIN_VIDEO_KBPS + MIN_VIDEO_AUDIO_KBPS,
+      (true, false) => MIN_VIDEO_KBPS,
+      (false, _) => MIN_AUDIO_KBPS,
+   };
+   #[expect(clippy::cast_precision_loss, reason = "byte counts far below 2^52")]
+   let bits = target as f64 * 8.0 * HEADROOM;
+   scale_f64(bits / 1000.0 / f64::from(least_kbps))
 }
 
 /// The Opus bitrate for audio `seconds` long that fits in `target` bytes.
@@ -143,6 +166,7 @@ mod tests {
       ImageAttempt,
       VideoPlan,
       audio_kbps,
+      longest,
       target,
    };
 
@@ -171,6 +195,26 @@ mod tests {
    #[test]
    fn an_hour_of_video_does_not_fit_in_ten_mib() {
       assert_eq!(VideoPlan::new(10 * MIB, 3600.0, true), None);
+   }
+
+   #[test]
+   fn the_longest_video_fits_and_a_longer_one_does_not() {
+      for has_audio in [true, false] {
+         let most = f64::from(longest(10 * MIB, true, has_audio));
+         assert!(VideoPlan::new(10 * MIB, most, has_audio).is_some());
+         assert_eq!(VideoPlan::new(10 * MIB, most + 10.0, has_audio), None);
+      }
+      let most = f64::from(longest(10 * MIB, false, true));
+      assert!(audio_kbps(10 * MIB, most).is_some());
+      assert_eq!(audio_kbps(10 * MIB, most + 10.0), None);
+   }
+
+   #[test]
+   fn only_starved_video_loses_frames() {
+      let minute = VideoPlan::new(10 * MIB, 60.0, true).expect("fits");
+      assert_eq!(minute.max_fps, None);
+      let two = VideoPlan::new(10 * MIB, 120.0, true).expect("fits");
+      assert_eq!(two.max_fps, Some(30));
    }
 
    #[test]

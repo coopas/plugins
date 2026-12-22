@@ -14,6 +14,7 @@ use std::{
 };
 
 use crate::{
+   budget,
    error::{
       Error,
       Result,
@@ -22,45 +23,70 @@ use crate::{
       Probe,
       Tools,
    },
-   job::{
-      self,
-      Phase,
-   },
+   job,
    media::Kind,
+   mp4,
+   priority,
 };
 
+/// A compressed copy, and what the user should know before sending it.
+pub struct Made {
+   pub path:  PathBuf,
+   /// The shorter side of a video, before and after.
+   pub sides: Option<(u32, u32)>,
+   /// Whether it lost enough quality to notice.
+   pub rough: bool,
+}
+
 /// Writes `input` in at most `target` bytes to `output`, or to a path beside
-/// it with another extension when the content calls for one, and returns
-/// where it went.
-pub fn compress(kind: Kind, input: &Path, output: &Path, target: u64) -> Result<PathBuf> {
+/// it with another extension when the content calls for one. Everything but an
+/// archive needs `tools`.
+pub fn compress(
+   tools: Option<&Tools>,
+   kind: Kind,
+   input: &Path,
+   output: &Path,
+   target: u64,
+) -> Result<Made> {
+   let tools = || tools.ok_or_else(|| Error::Failed("ffmpeg is missing".to_owned()));
    match kind {
-      Kind::Image => image::compress(&tools()?, input, output, target)?,
-      Kind::Video => return video::compress(&tools()?, input, output, target),
-      Kind::Audio => audio::compress(&tools()?, input, output, target)?,
+      Kind::Image => image::compress(tools()?, input, output, target),
+      Kind::Video => video::compress(tools()?, input, output, target),
+      Kind::Audio => audio::compress(tools()?, input, output, target),
       Kind::Other => {
-         job::enter(Phase::Compressing);
-         return archive::compress(input, output, target, &|at| {
+         priority::step_back();
+         let path = archive::compress(input, output, target, &|at| {
             job::cancelled()?;
             job::report(at);
             Ok(())
-         });
+         })?;
+         Ok(Made {
+            path,
+            sides: None,
+            rough: false,
+         })
       },
    }
-   Ok(output.to_owned())
 }
 
-/// ffmpeg, installed first if needed, with the job moved on to compressing.
-fn tools() -> Result<Tools> {
-   let tools = Tools::install()?;
-   job::enter(Phase::Compressing);
-   Ok(tools)
+/// Refuses a video or recording that can't fit however it is encoded, when its
+/// header says so, before anything is downloaded for it.
+pub fn check_length(input: &Path, target: u64) -> Result<()> {
+   let Some(movie) = mp4::read(input) else {
+      return Ok(());
+   };
+   let longest = budget::longest(target, movie.has_video, movie.has_audio);
+   if movie.seconds >= f64::from(longest) + 1.0 {
+      return Err(Error::TooLong(longest));
+   }
+   Ok(())
 }
 
 /// The length a bitrate is worked out from, which some recordings don't say.
 fn seconds(probe: &Probe) -> Result<f64> {
    probe
       .seconds
-      .ok_or_else(|| Error::Failed("ffprobe couldn't tell how long the file is".to_owned()))
+      .ok_or_else(|| Error::Failed("ffmpeg couldn't tell how long the file is".to_owned()))
 }
 
 /// Whether the file at `path` came out at most `target` bytes.
@@ -81,18 +107,24 @@ mod tests {
    use std::{
       ffi::OsString,
       fs,
+      path::Path,
       sync::LazyLock,
    };
 
-   use super::compress;
+   use super::{
+      check_length,
+      compress,
+   };
    use crate::{
+      error::Error,
       ffmpeg::Tools,
       media::Kind,
    };
 
    /// ffmpeg, installed by one test while the others wait.
    fn tools() -> &'static Tools {
-      static TOOLS: LazyLock<Tools> = LazyLock::new(|| super::tools().expect("ffmpeg"));
+      static TOOLS: LazyLock<Tools> =
+         LazyLock::new(|| Tools::find().unwrap_or_else(|| Tools::install().expect("ffmpeg")));
       &TOOLS
    }
 
@@ -123,7 +155,9 @@ mod tests {
          fs::write(dir.join("501esconto.png"), "another picture").expect("a neighbor");
          let kind = Kind::of(&input);
          let wanted = out.join(kind.output_name(name));
-         let output = compress(kind, &input, &wanted, target).expect(name);
+         let output = compress(Some(tools), kind, &input, &wanted, target)
+            .expect(name)
+            .path;
          assert_eq!(output, wanted);
          let size = fs::metadata(&output).expect(name).len();
          assert!(size > 0 && size <= target, "{name} came out at {size}");
@@ -137,7 +171,7 @@ mod tests {
    fn shrinks_a_tiled_photo() {
       let dir = std::env::temp_dir().join(format!("feather-{}-tiles", std::process::id()));
       fs::create_dir_all(&dir).expect("a folder");
-      tools();
+      let tools = tools();
       let input = dir.join("photo.heic");
       crate::http::download(
          "https://raw.githubusercontent.com/nokiatech/heif_conformance/master/conformance_files/\
@@ -145,7 +179,15 @@ mod tests {
          &input,
       )
       .expect("a photo");
-      let output = compress(Kind::Image, &input, &dir.join("photo.webp"), 100_000).expect("fits");
+      let output = compress(
+         Some(tools),
+         Kind::Image,
+         &input,
+         &dir.join("photo.webp"),
+         100_000,
+      )
+      .expect("fits")
+      .path;
       assert!(fs::metadata(output).expect("a size").len() <= 100_000);
       let _ = fs::remove_dir_all(dir);
    }
@@ -179,13 +221,131 @@ mod tests {
          );
          let kind = Kind::of(&input);
          let output = dir.join(format!("out-{}", kind.output_name(name)));
-         let output = compress(kind, &input, &output, target).expect(name);
+         let output = compress(Some(tools), kind, &input, &output, target)
+            .expect(name)
+            .path;
          let size = fs::metadata(&output).expect(name).len();
          assert!(size > 0 && size <= target, "{name} came out at {size}");
          if name == "dance.gif" {
-            assert!(tools.frames(&output).expect(name) > 1, "{name} stood still");
+            assert!(tools.animated(&output).expect(name), "{name} stood still");
          }
       }
+      let _ = fs::remove_dir_all(dir);
+   }
+
+   /// Phones write where a video was taken into it.
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn leaves_out_where_it_was_taken() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-tags", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let tools = tools();
+      for (name, source, target) in [
+         ("clip.mkv", "testsrc2=s=1280x720:d=2:r=60", 100_000),
+         ("memo.mka", "anoisesrc=d=20", 100_000),
+      ] {
+         let input = dir.join(name);
+         let mut args = ["-f", "lavfi", "-i", source, "-q:v", "1"]
+            .map(OsString::from)
+            .to_vec();
+         args.extend(
+            [
+               "-metadata",
+               "location=+12.3456-065.4321/",
+               "-metadata:s:0",
+               "title=+12.3456-065.4321/",
+            ]
+            .map(OsString::from),
+         );
+         args.push(input.clone().into());
+         tools.run(args, |_| {}).expect(name);
+         let holds_place = |path: &Path| {
+            fs::read(path)
+               .expect(name)
+               .windows(8)
+               .any(|bytes| bytes == b"+12.3456")
+         };
+         assert!(holds_place(&input), "{name} never had a place");
+         let kind = if name == "clip.mkv" {
+            Kind::Video
+         } else {
+            Kind::Audio
+         };
+         let output = dir.join(kind.output_name(name));
+         let made = compress(Some(tools), kind, &input, &output, target).expect(name);
+         assert!(!holds_place(&made.path), "{name} still says where");
+      }
+      let _ = fs::remove_dir_all(dir);
+   }
+
+   /// Cameras write the same into a photo's EXIF.
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn leaves_out_what_a_photo_says() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-exif", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let tools = tools();
+      let input = dir.join("photo.jpg");
+      let source = "nullsrc=s=800x600:d=0.04,geq=random(1)*255";
+      let args = ["-f", "lavfi", "-i", source, "-frames:v", "1", "-q:v", "1"];
+      let mut args = args.map(OsString::from).to_vec();
+      args.push(input.clone().into());
+      tools.run(args, |_| {}).expect("a photo");
+      // One text field, `ImageDescription`, its text right after the list.
+      let place = b"+12.3456-065.4321\0";
+      let mut exif =
+         b"Exif\0\0II*\0\x08\0\0\0\x01\0\x0e\x01\x02\0\x12\0\0\0\x1a\0\0\0\0\0\0\0".to_vec();
+      exif.extend(place);
+      let size = u16::try_from(exif.len() + 2).expect("a small block");
+      let mut photo = fs::read(&input).expect("a photo");
+      let block = [&[0xFF, 0xE1][..], &size.to_be_bytes(), &exif].concat();
+      photo.splice(2..2, block);
+      fs::write(&input, photo).expect("a photo");
+      let made = compress(
+         Some(tools),
+         Kind::Image,
+         &input,
+         &dir.join("photo.webp"),
+         100_000,
+      )
+      .expect("fits");
+      let output = fs::read(made.path).expect("a picture");
+      assert!(!output.windows(8).any(|bytes| bytes == b"+12.3456"));
+      let _ = fs::remove_dir_all(dir);
+   }
+
+   #[test]
+   #[ignore = "downloads ffmpeg"]
+   fn a_starved_video_keeps_every_other_frame() {
+      let dir = std::env::temp_dir().join(format!("feather-{}-fps", std::process::id()));
+      fs::create_dir_all(&dir).expect("a folder");
+      let tools = tools();
+      let input = dir.join("clip.mkv");
+      let args = [
+         "-f",
+         "lavfi",
+         "-i",
+         "testsrc2=s=1280x720:d=4:r=50",
+         "-q:v",
+         "1",
+      ];
+      let mut args = args.map(OsString::from).to_vec();
+      args.push(input.clone().into());
+      tools.run(args, |_| {}).expect("a clip");
+      let output = dir.join("clip.mp4");
+      let refused = compress(Some(tools), Kind::Video, &input, &output, 10_000);
+      assert!(matches!(refused, Err(Error::TooLong(0))));
+      let made = compress(Some(tools), Kind::Video, &input, &output, 200_000).expect("fits");
+      let video = tools.probe(&made.path).expect("a probe").video;
+      assert_eq!(video.and_then(|video| video.fps), Some(25.0));
+      assert_eq!(made.sides, Some((720, 480)));
+      // An MP4 says how long it is up front.
+      assert!(matches!(
+         check_length(&made.path, 10_000),
+         Err(Error::TooLong(0))
+      ));
+      assert!(check_length(&made.path, 200_000).is_ok());
+      assert!(check_length(&input, 10_000).is_ok());
       let _ = fs::remove_dir_all(dir);
    }
 }

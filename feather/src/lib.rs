@@ -3,12 +3,14 @@
 //!
 //! Command attachments stop at 25 MiB and the plugin can't run ffmpeg, so a
 //! native library (`native/`) picks, compresses and uploads the file on its own
-//! threads. This half finds the limit, talks to Discord, and shows progress.
+//! threads. This half finds the limit, talks to Discord, shows progress, and
+//! asks before downloading ffmpeg or sending anything.
 
-mod dialog;
 mod limit;
 mod native;
+mod text;
 mod upload;
+mod view;
 
 use std::cell::RefCell;
 
@@ -25,6 +27,7 @@ use sunbird::plugin::{
    },
    host::{
       defer,
+      now,
       sleep,
    },
    log::{
@@ -33,13 +36,15 @@ use sunbird::plugin::{
    },
    types::Place,
    ui::{
-      Progress,
+      Choice,
+      Mounted,
+      choose,
+      notify,
       toast,
    },
 };
 
 use crate::{
-   dialog::ProgressDialog,
    native::{
       File,
       Library,
@@ -47,16 +52,26 @@ use crate::{
       Reason,
       Status,
    },
+   view::{
+      JobPanel,
+      ProgressDialog,
+      Step,
+   },
 };
 
 /// How often the native library is asked how far it got.
 const POLL_MS: u32 = 250;
+/// Someone who waited longer has gone back to chatting, where a dialog would
+/// take the keys they are typing.
+const ATTENTIVE_MS: u64 = 15_000;
 
 #[derive(Clone, Copy, sunbird_sdk::Tag)]
 enum Hook {
    Compress,
-   Dialog,
+   Send,
    Cancel,
+   /// Dialogs, whose closing only hides them.
+   Hide,
 }
 
 #[derive(sunbird_sdk::Settings)]
@@ -68,6 +83,13 @@ struct Options {
       default = 0.0
    )]
    limit_override: f64,
+   #[setting(
+      key = "chatButton",
+      title = "Chat bar button",
+      description = "Show a button in the chat bar that does what /compress does",
+      default = true
+   )]
+   chat_button:    bool,
 }
 
 /// Where a `/compress` sends its file, and the text going with it.
@@ -81,11 +103,17 @@ struct Request {
 struct State {
    library:   Option<Library>,
    command:   Option<Command>,
+   button:    Option<Mounted>,
+   panel:     Option<JobPanel>,
    /// The `/compress` waiting for its deferred run, which takes it.
    pending:   Option<Request>,
    running:   bool,
    cancelled: bool,
-   dialog:    Option<ProgressDialog>,
+   /// Whether the user said to send the file.
+   confirmed: bool,
+   /// Shows progress where there is no panel.
+   progress:  Option<ProgressDialog>,
+   question:  Option<Mounted>,
 }
 
 thread_local! {
@@ -121,7 +149,7 @@ const fn busy(phase: Phase) -> bool {
    )
 }
 
-/// Polls the library until `done` accepts its phase, updating the dialog on
+/// Polls the library until `done` accepts its phase, showing progress on
 /// the way and passing a cancel on to it.
 async fn wait(library: Library, done: impl Fn(Phase) -> bool) -> Result<Status, Failure> {
    loop {
@@ -141,32 +169,145 @@ async fn wait(library: Library, done: impl Fn(Phase) -> bool) -> Result<Status, 
       } else if done(status.phase) {
          return Ok(status);
       } else {
-         let progress = progress(&status);
-         STATE.with_borrow(|state| {
-            if let Some(dialog) = &state.dialog {
-               dialog.update(&progress);
-            }
-         });
+         show(&status);
       }
       sleep(POLL_MS).await;
    }
 }
 
-fn progress(status: &Status) -> Progress {
-   let label = match status.phase {
-      Phase::Preparing => "Downloading ffmpeg (first time only)",
-      Phase::Ready | Phase::Uploading => "Uploading",
-      _ => "Compressing",
+fn show(status: &Status) {
+   // The file dialog is in front until then.
+   if status.phase == Phase::Picking {
+      return;
+   }
+   let step = step(status);
+   STATE.with_borrow(|state| {
+      if let Some(panel) = &state.panel {
+         panel.show(&step);
+      } else if let Some(dialog) = &state.progress {
+         dialog.update(&step);
+      }
+   });
+}
+
+fn step(status: &Status) -> Step {
+   let title = match status.phase {
+      Phase::Preparing => "Downloading ffmpeg".to_owned(),
+      Phase::Ready | Phase::Uploading | Phase::Uploaded => "Uploading".to_owned(),
+      _ if status.attempt > 1 => format!("Still too large, try {}", status.attempt),
+      _ => "Compressing".to_owned(),
    };
    #[expect(
       clippy::cast_possible_truncation,
       reason = "a fraction for a progress bar"
    )]
    let value = status.progress.clamp(0.0, 1.0) as f32;
-   Progress {
+   Step {
+      title,
+      subtitle: status.name.as_deref().map(text::short).unwrap_or_default(),
       value,
-      label: format!("{label} {:.0}%", value * 100.0),
+      left: status.seconds_left.map(text::time_left).unwrap_or_default(),
    }
+}
+
+/// Asks before ffmpeg is downloaded, saying from where.
+async fn allow_ffmpeg(status: &Status) -> bool {
+   let Some(download) = &status.download else {
+      return false;
+   };
+   let message = format!(
+      "feather shrinks pictures, videos and audio with ffmpeg, a free program (GPL-3.0) that \
+       isn't on this computer. Download it once from {}? It is {} MB, and checked against a fixed \
+       SHA-256 before it runs.\n\nIf you'd rather install ffmpeg 8 or newer yourself, feather \
+       uses that one.",
+      download.source, download.megabytes
+   );
+   let option = |label: &str| {
+      Choice {
+         label:  label.to_owned(),
+         icon:   None,
+         danger: false,
+      }
+   };
+   let picked = choose(Some("Download ffmpeg?".to_owned()), Some(message), vec![
+      option("Download"),
+      option("Not now"),
+   ])
+   .await;
+   picked == Some(0)
+}
+
+/// Shows what became of the file, and waits for the user to send or discard
+/// it. `started` is when they picked it.
+async fn confirm(file: &File, started: u64) -> Result<(), Failure> {
+   let lines = if file.compressed {
+      let sides = file.sides.as_deref().and_then(|sides| {
+         match sides {
+            [before, after] => Some((*before, *after)),
+            _ => None,
+         }
+      });
+      text::result(file.original, file.size, sides, file.rough)
+   } else {
+      vec![format!(
+         "{}. It already fits, so it is sent unchanged.",
+         text::megabytes(file.size)
+      )]
+   };
+   let name = text::short(&file.name);
+   let attentive = now().saturating_sub(started) < ATTENTIVE_MS;
+   let has_panel = STATE.with_borrow_mut(|state| {
+      state.progress = None;
+      if let Some(panel) = &state.panel {
+         panel.ask(&name, &lines[0]);
+      }
+      state.panel.is_some()
+   });
+   if attentive || !has_panel {
+      match view::confirm(&name, &lines, attentive) {
+         Ok(question) => STATE.with_borrow_mut(|state| state.question = Some(question)),
+         Err(_) if has_panel => {},
+         Err(_) => return Err("this Discord build can't ask before sending".into()),
+      }
+   } else {
+      notify(
+         &format!("{name} is ready to send"),
+         Some(&format!(
+            "{}\nSend it from the panel above your name.",
+            lines.join("\n")
+         )),
+         true,
+      );
+   }
+   loop {
+      check_cancelled()?;
+      if STATE.with_borrow(|state| state.confirmed) {
+         break;
+      }
+      sleep(POLL_MS).await;
+   }
+   STATE.with_borrow_mut(|state| state.question = None);
+   Ok(())
+}
+
+/// Takes `request` on unless a file is under way.
+fn begin(request: Request) -> bool {
+   let channel = request.channel;
+   let started = STATE.with_borrow_mut(|state| {
+      if state.running {
+         return false;
+      }
+      state.running = true;
+      state.cancelled = false;
+      state.confirmed = false;
+      state.pending = Some(request);
+      true
+   });
+   if started {
+      // The job can take minutes, which a command shouldn't hold Discord for.
+      defer(Hook::Compress.into(), channel);
+   }
+   started
 }
 
 fn check_cancelled() -> Result<(), Failure> {
@@ -174,6 +315,29 @@ fn check_cancelled() -> Result<(), Failure> {
       return Err(Failure::Cancelled);
    }
    Ok(())
+}
+
+/// Shows `status`, in a dialog where there is no panel.
+fn open_progress(status: &Status) {
+   if STATE.with_borrow(|state| state.panel.is_some()) {
+      show(status);
+      return;
+   }
+   match ProgressDialog::open(&step(status)) {
+      Ok(dialog) => STATE.with_borrow_mut(|state| state.progress = Some(dialog)),
+      // The file is still sent without it.
+      Err(err) => write(Level::Warn, &format!("no progress dialog: {}", err.name())),
+   }
+}
+
+fn hide() {
+   STATE.with_borrow_mut(|state| {
+      if let Some(panel) = &state.panel {
+         panel.hide();
+      }
+      state.progress = None;
+      state.question = None;
+   });
 }
 
 /// Picks, shrinks and sends one file for `request`.
@@ -187,16 +351,32 @@ async fn run(library: Library, request: &Request) -> Result<File, Failure> {
       )));
    }
    library.compress(limits.upload)?;
-   let picked = wait(library, |phase| phase != Phase::Picking).await?;
-   match ProgressDialog::open("feather", &progress(&picked)) {
-      Ok(dialog) => STATE.with_borrow_mut(|state| state.dialog = Some(dialog)),
-      // Discord builds without the dialog still get the file sent.
-      Err(err) => write(Level::Warn, &format!("no progress dialog: {}", err.name())),
+   let mut status = wait(library, |phase| phase != Phase::Picking).await?;
+   let started = now();
+   if status.phase == Phase::Compressing {
+      open_progress(&status);
+      status = wait(library, |phase| {
+         matches!(phase, Phase::Asking | Phase::Ready)
+      })
+      .await?;
    }
-   let file = wait(library, |phase| phase == Phase::Ready)
-      .await?
+   if status.phase == Phase::Asking {
+      hide();
+      if !allow_ffmpeg(&status).await {
+         return Err(Failure::Cancelled);
+      }
+      library.install()?;
+      status = library.status()?;
+      open_progress(&status);
+      status = wait(library, |phase| phase == Phase::Ready).await?;
+   }
+   let file = status
       .file
+      .take()
       .ok_or("the native library named no file")?;
+   confirm(&file, started).await?;
+   status.progress = 0.0;
+   open_progress(&status);
    let slot = upload::request_slot(request.channel, &file).await?;
    check_cancelled()?;
    library.upload(&slot.upload_url)?;
@@ -206,13 +386,7 @@ async fn run(library: Library, request: &Request) -> Result<File, Failure> {
    Ok(file)
 }
 
-fn megabytes(bytes: u64) -> String {
-   #[expect(clippy::cast_precision_loss, reason = "shown to one decimal")]
-   let mib = bytes as f64 / f64::from(1u32 << 20);
-   format!("{mib:.1} MiB")
-}
-
-fn text(arguments: Vec<Argument>) -> String {
+fn message(arguments: Vec<Argument>) -> String {
    arguments
       .into_iter()
       .find_map(|argument| {
@@ -222,6 +396,21 @@ fn text(arguments: Vec<Argument>) -> String {
          }
       })
       .unwrap_or_default()
+}
+
+fn show_button(wanted: bool) {
+   let shown = STATE.with_borrow(|state| state.button.is_some());
+   if wanted == shown {
+      return;
+   }
+   let button = if wanted {
+      view::chat_button()
+         .inspect_err(|err| write(Level::Info, &format!("no chat button: {}", err.name())))
+         .ok()
+   } else {
+      None
+   };
+   STATE.with_borrow_mut(|state| state.button = button);
 }
 
 struct Feather;
@@ -234,7 +423,7 @@ struct Feather;
    version: "0.2.0",
    author: "coopas",
    platform: ["windows-x86_64", "linux-x86_64"],
-   warning: "Downloads and runs native code inside Discord to pick, compress and upload files. The first picture, video or audio file also downloads ffmpeg (60 to 120 MB).",
+   warning: "Downloads and runs native code inside Discord to pick, compress and upload files. Pictures, videos and audio need ffmpeg, which it asks to download (65 to 120 MB) unless version 8 or newer is installed.",
 )]
 impl Plugin for Feather {
    async fn init() -> Result<(), String> {
@@ -252,10 +441,15 @@ impl Plugin for Feather {
          }],
       )
       .map_err(|err| format!("/compress: {err:?}"))?;
+      let panel = JobPanel::new()
+         .inspect_err(|err| write(Level::Info, &format!("no panel: {}", err.name())))
+         .ok();
       STATE.with_borrow_mut(|state| {
          state.library = Some(library);
          state.command = Some(command);
+         state.panel = panel;
       });
+      show_button(Options::load().chat_button);
       Ok(())
    }
 
@@ -263,24 +457,14 @@ impl Plugin for Feather {
       let Some(channel) = place.channel else {
          return Outcome::Reply("Open the channel to send the file to first.".to_owned());
       };
-      let started = STATE.with_borrow_mut(|state| {
-         if state.running {
-            return false;
-         }
-         state.running = true;
-         state.cancelled = false;
-         state.pending = Some(Request {
-            channel,
-            guild: place.guild,
-            message: text(arguments),
-         });
-         true
+      let started = begin(Request {
+         channel,
+         guild: place.guild,
+         message: message(arguments),
       });
       if !started {
          return Outcome::Reply("feather is already working on a file.".to_owned());
       }
-      // The job can take minutes, which a command shouldn't hold Discord for.
-      defer(Hook::Compress.into(), channel);
       Outcome::None
    }
 
@@ -296,13 +480,15 @@ impl Plugin for Feather {
          library.cancel();
       }
       library.reset();
-      STATE.with_borrow_mut(|state| {
-         state.dialog = None;
-         state.running = false;
-      });
+      hide();
+      STATE.with_borrow_mut(|state| state.running = false);
       match result {
          Ok(file) if file.compressed => {
-            toast(&format!("Sent {} ({})", file.name, megabytes(file.size)));
+            toast(&format!(
+               "Sent {} ({})",
+               file.name,
+               text::megabytes(file.size)
+            ));
          },
          Ok(_) | Err(Failure::Cancelled) => {},
          Err(Failure::TooLarge) => toast("feather couldn't get that file under your upload limit"),
@@ -313,16 +499,42 @@ impl Plugin for Feather {
       }
    }
 
-   async fn ui_event(tag: Hook, event: Event, _place: Place) {
-      let stop = matches!(
-         (tag, event),
-         (Hook::Cancel, Event::Press) | (Hook::Dialog, Event::Dismissed)
-      );
-      if stop {
-         STATE.with_borrow_mut(|state| {
-            state.cancelled = true;
-            state.dialog = None;
-         });
+   async fn setting_changed(_key: OptionsKey, options: Options) {
+      show_button(options.chat_button);
+   }
+
+   async fn ui_event(tag: Hook, event: Event, place: Place) {
+      match (tag, event) {
+         (Hook::Compress, Event::Press) => {
+            let Some(channel) = place.channel else {
+               toast("Open the channel to send the file to first");
+               return;
+            };
+            let started = begin(Request {
+               channel,
+               guild: place.guild,
+               message: String::new(),
+            });
+            if !started {
+               toast("feather is already working on a file");
+            }
+         },
+         (Hook::Send, Event::Press) => {
+            STATE.with_borrow_mut(|state| state.confirmed = true);
+         },
+         (Hook::Cancel, Event::Press) => {
+            STATE.with_borrow_mut(|state| state.cancelled = true);
+         },
+         (Hook::Hide, Event::Dismissed) => {
+            STATE.with_borrow_mut(|state| {
+               // Without a panel the question has nowhere else to be answered.
+               if state.question.take().is_some() && state.panel.is_none() && !state.confirmed {
+                  state.cancelled = true;
+               }
+               state.progress = None;
+            });
+         },
+         _ => {},
       }
    }
 }
