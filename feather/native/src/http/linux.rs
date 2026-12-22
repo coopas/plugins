@@ -87,6 +87,10 @@ fn send(agent: &Agent, url: &str, path: &Path) -> Result<()> {
    check(conclude(sent, job::cancelled())?.status())
 }
 
+#[expect(
+   deprecated,
+   reason = "ring lacks post-quantum key exchange, but aws-lc needs a newer glibc than Discord"
+)]
 fn agent(https_only: bool, idle: Duration) -> Agent {
    Agent::config_builder()
       .https_only(https_only)

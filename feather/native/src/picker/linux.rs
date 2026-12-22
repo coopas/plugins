@@ -59,16 +59,13 @@ fn run(
          .stdin(Stdio::null())
          .stdout(Stdio::piped())
          .stderr(Stdio::null());
-      match dialog.spawn() {
-         Ok(child) => {
-            match wait(child, cancelled) {
-               // It is installed but doesn't run here.
-               Err(Error::Failed(_)) => {},
-               answer => return answer,
-            }
-         },
-         // Not installed, or not runnable.
-         Err(_) => {},
+      // One that isn't installed, or is but doesn't run here, leaves it to the
+      // next.
+      if let Ok(child) = dialog.spawn() {
+         match wait(child, cancelled) {
+            Err(Error::Failed(_)) => {},
+            answer => return answer,
+         }
       }
    }
    portal(cancelled).map_err(|err| {
