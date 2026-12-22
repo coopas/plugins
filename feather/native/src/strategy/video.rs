@@ -38,7 +38,9 @@ pub fn compress(tools: &Tools, input: &Path, output: &Path, target: u64) -> Resu
    }
    let seconds = super::seconds(&probe)?;
    let mut plan = VideoPlan::new(target, seconds, probe.has_audio).ok_or(Error::TooLarge)?;
-   let log = output.with_extension("passlog");
+   // Not named after the clip: x264 adds endings of its own, and can't open a
+   // path over 260 characters on Windows.
+   let log = output.with_file_name("pass");
    // The short side pass 1's statistics were gathered at, which pass 2 can
    // reuse at any bitrate but not at another size.
    let mut analyzed = None;
@@ -99,6 +101,9 @@ fn arguments(plan: &VideoPlan, pass: u8, input: &Path, output: &Path, log: &Path
       let audio = [
          "-map",
          "0:a:0",
+         // These bitrates can't carry surround.
+         "-ac",
+         "2",
          "-c:a",
          "aac",
          "-b:a",

@@ -153,7 +153,7 @@ pub fn report(progress: f64) {
 pub fn reset() -> Result<(), &'static str> {
    let mut job = job();
    if job.status.phase.busy() {
-      return Err("busy");
+      return Err("the last file is still stopping, try again in a moment");
    }
    job.status = Status::IDLE;
    job.output = None;
@@ -232,6 +232,9 @@ fn prepare(limit: u64, owner: usize) -> Result<(PathBuf, File)> {
    let input = picker::pick(owner)?.ok_or(Error::Cancelled)?;
    let name = file_name(&input);
    let size = fs::metadata(&input)?.len();
+   if size == 0 {
+      return Err(Error::Failed("the file is empty".to_owned()));
+   }
    if size <= limit {
       return Ok((input, File {
          name,

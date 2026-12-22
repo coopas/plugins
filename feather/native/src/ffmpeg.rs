@@ -76,6 +76,8 @@ struct ProbeOutput {
 
 #[derive(Deserialize)]
 struct Stream {
+   /// Missing on a stream ffmpeg doesn't know.
+   #[serde(default)]
    codec_type:  String,
    duration:    Option<String>,
    #[serde(default)]
@@ -331,4 +333,19 @@ fn first_line(text: &[u8]) -> String {
       .unwrap_or("no reason given")
       .trim()
       .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+   use super::ProbeOutput;
+
+   #[test]
+   fn a_stream_of_an_unknown_kind_does_not_spoil_the_probe() {
+      let probe: ProbeOutput = serde_json::from_str(
+         r#"{"streams": [{"disposition": {"attached_pic": 0}}, {"codec_type": "video"}],
+             "format": {"duration": "4.5"}}"#,
+      )
+      .expect("a probe");
+      assert_eq!(probe.seconds(), Some(4.5));
+   }
 }

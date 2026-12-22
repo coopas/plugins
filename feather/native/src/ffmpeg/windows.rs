@@ -51,7 +51,11 @@ pub fn extract(archive: &Path, tools: [&Path; 2]) -> Result<()> {
       // Written aside and renamed, so a half-written executable never looks
       // installed.
       let partial = target.with_extension("partial");
-      io::copy(&mut entry, &mut File::create(&partial)?)?;
+      let mut file = File::create(&partial)?;
+      io::copy(&mut entry, &mut file)?;
+      // On disk before its name is, or a power loss could leave it empty.
+      file.sync_all()?;
+      drop(file);
       fs::rename(&partial, target)?;
    }
    Ok(())
