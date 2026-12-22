@@ -33,14 +33,28 @@ impl Kind {
          Self::Image => "webp",
          Self::Video => "mp4",
          Self::Audio => "ogg",
-         Self::Other => return format!("{name}.zip"),
+         Self::Other => {
+            // Only something short is an extension worth keeping in sight.
+            return match name.rsplit_once('.') {
+               Some((stem, extension)) if extension.len() <= 16 => {
+                  format!("{}.{extension}.zip", shorten(stem))
+               },
+               _ => format!("{}.zip", shorten(name)),
+            };
+         },
       };
       let stem = Path::new(name)
          .file_stem()
          .and_then(|stem| stem.to_str())
          .unwrap_or(name);
-      format!("{stem}.{extension}")
+      format!("{}.{extension}", shorten(stem))
    }
+}
+
+/// `name` cut to 200 bytes: Linux stops at 255 for a whole name, and ffmpeg
+/// puts endings of its own on some.
+fn shorten(name: &str) -> &str {
+   &name[..name.floor_char_boundary(200)]
 }
 
 /// Seconds in a Matroska `DURATION` tag like `00:01:02.345000000`, which
@@ -78,6 +92,19 @@ mod tests {
       assert_eq!(Kind::Video.output_name("trip.final.mov"), "trip.final.mp4");
       assert_eq!(Kind::Image.output_name("dance.gif"), "dance.webp");
       assert_eq!(Kind::Other.output_name("report.pdf"), "report.pdf.zip");
+   }
+
+   #[test]
+   fn shortens_names_linux_has_no_room_for() {
+      let title = "長".repeat(84);
+      let video = Kind::Video.output_name(&format!("{title}.mkv"));
+      assert_eq!(video, format!("{}.mp4", "長".repeat(66)));
+      // The file's own extension stays in sight.
+      let archive = Kind::Other.output_name(&format!("{title}.log"));
+      assert_eq!(archive, format!("{}.log.zip", "長".repeat(66)));
+      // No extension worth keeping.
+      let odd = Kind::Other.output_name(&format!("a.{}", "b".repeat(240)));
+      assert_eq!(odd, format!("a.{}.zip", "b".repeat(198)));
    }
 
    #[test]
