@@ -186,6 +186,7 @@ mod tests {
       ImageAttempt,
       VideoPlan,
       audio_kbps,
+      less_audio,
       longest,
       target,
    };
@@ -258,6 +259,13 @@ mod tests {
       assert_eq!(audio_kbps(100 * MIB, 60.0), Some(160));
       assert_eq!(audio_kbps(10 * MIB, 600.0), Some(133));
       assert_eq!(audio_kbps(MIB, 3600.0), None);
+   }
+
+   #[test]
+   fn audio_retries_by_what_it_missed_until_it_is_noise() {
+      assert_eq!(less_audio(100, 11 * MIB, 10 * MIB), Some(83));
+      assert_eq!(less_audio(16, 11 * MIB, 10 * MIB), Some(13));
+      assert_eq!(less_audio(13, 11 * MIB, 10 * MIB), None);
    }
 
    #[test]
