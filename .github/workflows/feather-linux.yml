@@ -1,0 +1,46 @@
+name: feather-linux
+on:
+  push:
+    branches: [feather-linux-ci]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy
+            run: cargo +stable clippy --locked --target $TARGET --all-targets -- -D warnings
+          - name: test
+            run: cargo +stable test --locked --target $TARGET
+          - name: real-ffmpeg
+            run: cargo +stable test --locked --target $TARGET -- --ignored --nocapture
+          - name: build
+            run: |
+              cargo +stable build --locked --release --target $TARGET
+              so=target/$TARGET/release/libfeather_native.so
+              echo "glibc needed:"; objdump -T $so | grep -oP 'GLIBC_\K[0-9.]+' | sort -Vu | tail -1
+              echo "libraries:"; objdump -p $so | grep NEEDED
+              echo "exports:"; nm -D --defined-only $so
+              sha256sum $so; ls -l $so
+    name: ${{ matrix.name }}
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+    defaults:
+      run:
+        shell: bash
+        working-directory: feather/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --target $TARGET
+      - run: ${{ matrix.run }}
+      - if: matrix.name == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: feather-native-linux
+          path: feather/native/target/x86_64-unknown-linux-gnu/release/libfeather_native.so
+          if-no-files-found: error
