@@ -1,6 +1,7 @@
 [workspace]
 members  = [
   "fakenitro",
+  "feather",
   "gif-provider-switcher",
   "keyword-notify",
   "mention-avatars",
@@ -16,6 +17,7 @@ members  = [
 ]
 # Native libraries for Discord's own process, built for desktop targets on their own.
 exclude  = [
+  "feather/native",
   "mention-avatars/native",
   "shader-background/native",
   "show-all-message-buttons/native",
