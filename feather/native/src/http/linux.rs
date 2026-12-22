@@ -7,13 +7,16 @@ use std::{
       Write,
    },
    path::Path,
+   sync::Arc,
    time::Duration,
 };
 
+use rustls::crypto::ring;
 use ureq::{
    Agent,
    SendBody,
    http::StatusCode,
+   tls::TlsConfig,
 };
 
 use super::{
@@ -84,9 +87,18 @@ fn send(agent: &Agent, url: &str, path: &Path) -> Result<()> {
    check(conclude(sent, job::cancelled())?.status())
 }
 
+#[expect(
+   deprecated,
+   reason = "ring lacks post-quantum key exchange, but aws-lc needs a newer glibc than Discord"
+)]
 fn agent(https_only: bool, idle: Duration) -> Agent {
    Agent::config_builder()
       .https_only(https_only)
+      .tls_config(
+         TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(Arc::new(ring::default_provider()))
+            .build(),
+      )
       .http_status_as_error(false)
       .user_agent("Sunbird feather")
       .timeout_connect(Some(Duration::from_secs(15)))

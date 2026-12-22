@@ -18,8 +18,16 @@ sha2       = "0.10"
 zip        = { default-features = false, features = [ "deflate" ], version = "2" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tar  = { default-features = false, version = "0.4.47" }
-ureq = { default-features = false, features = [ "rustls" ], version = "3.6.0" }
+percent-encoding = "2"
+# ring and not aws-lc, ureq's default, whose C needs glibc 2.38 when built on a
+# recent system. Discord itself runs from 2.35 on.
+rustls = { default-features = false, features = [ "ring", "std", "tls12" ], version = "0.23" }
+tar    = { default-features = false, version = "0.4.47" }
+ureq   = { default-features = false, features = [ "rustls-no-provider", "rustls-webpki-roots" ], version = "3.6.0" }
+zbus   = { default-features = false, features = [ "default-rt" ], version = "6.8.0" }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { default-features = false, features = [ "p2p", "service" ], version = "6.8.0" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { features = [
