@@ -84,7 +84,7 @@ struct ShaderBackground;
    tags: Hook,
    grants: [gateway, native],
    description: "Draws a theme's @shader background behind Discord's window",
-   version: "0.2.2",
+   version: "0.2.3",
    author: "acasamit, mantikafasi",
    platform: ["windows-x86_64", "linux-x86_64", "macos-arm64"],
    min_sunbird: "2026.12.06.2239",

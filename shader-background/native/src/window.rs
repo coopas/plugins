@@ -82,9 +82,6 @@ static BLURRED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// Whether `BLURRED` may hold any, so frames without blur skip its lock.
 static ANY_BLURRED: AtomicBool = AtomicBool::new(false);
 
-/// Bytes of a renderer searched for its window handle.
-const RENDERER_SCAN: usize = 0x1000;
-
 /// How long a renderer whose search found no single window keeps that
 /// result before it is searched again, as its window may not be stored yet.
 const RESCAN: Duration = Duration::from_secs(1);
@@ -123,6 +120,46 @@ fn gpui_window(hwnd: isize) -> bool {
       .is_some_and(|name| String::from_utf16_lossy(name) == "Zed::Window")
 }
 
+/// The render target moved past the first 4 KiB on Windows 101989.
+/// Search up to the furthest known COM field, bounded even on a bad layout.
+fn renderer_windows(
+   renderer: usize,
+   clear: &crate::locate::DirectxClear,
+   valid: impl Fn(isize) -> bool,
+) -> Vec<isize> {
+   let end = clear.context.max(clear.target).clamp(0x1000, 0x4000);
+   let mut windows = crate::read_memory(renderer, end)
+      .unwrap_or_default()
+      .as_chunks::<8>()
+      .0
+      .iter()
+      .map(|word| usize::from_le_bytes(*word))
+      .filter(|&word| word != 0 && word < 1 << 32)
+      .map(usize::cast_signed)
+      .filter(|&hwnd| valid(hwnd))
+      .collect::<Vec<_>>();
+   windows.sort_unstable();
+   windows.dedup();
+   windows
+}
+
+#[test]
+fn a_window_beyond_the_first_page_belongs_to_its_renderer() {
+   let clear = crate::locate::DirectxClear {
+      context: 0x1568,
+      target:  0x11F0,
+      damage:  0xAA0,
+      origin:  Some(0xA98),
+   };
+   let mut renderer = vec![0_usize; 0x1600 / 8];
+   renderer[0x1200 / 8] = 42;
+   renderer[0x1210 / 8] = 42;
+   renderer[0x1540 / 8] = 17;
+   renderer[0x1580 / 8] = 99;
+   let handles = renderer_windows(renderer.as_ptr().addr(), &clear, |hwnd| hwnd != 17);
+   assert_eq!(handles, [42]);
+}
+
 /// The `Zed::Window` handles stored in GPUI's renderer, which keeps its
 /// window's for its swap chain, searched through copies of its memory. A
 /// single handle is kept for good; anything else is searched again after
@@ -136,18 +173,10 @@ fn windows_in(renderer: usize) -> Vec<isize> {
    {
       return scan.windows.clone();
    }
-   let mut windows = crate::read_memory(renderer, RENDERER_SCAN)
-      .unwrap_or_default()
-      .as_chunks::<8>()
-      .0
-      .iter()
-      .map(|word| usize::from_le_bytes(*word))
-      .filter(|&word| word != 0 && word < 1 << 32)
-      .map(usize::cast_signed)
-      .filter(|&hwnd| gpui_window(hwnd))
-      .collect::<Vec<_>>();
-   windows.sort_unstable();
-   windows.dedup();
+   let Some(clear) = crate::background::FOUND.get() else {
+      return Vec::new();
+   };
+   let windows = renderer_windows(renderer, clear, gpui_window);
    let changed = before
       .map(|at| known.remove(at))
       .is_none_or(|scan| scan.windows != windows);
@@ -162,7 +191,7 @@ fn windows_in(renderer: usize) -> Vec<isize> {
    drop(known);
    if changed && windows.len() != 1 {
       info!(
-         "theme shader: {} window handles in renderer {renderer:#x}, using the focused window",
+         "theme shader: {} window handles in renderer {renderer:#x}",
          windows.len()
       );
    }

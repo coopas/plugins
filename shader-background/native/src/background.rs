@@ -102,7 +102,7 @@ static READY: AtomicBool = AtomicBool::new(false);
 static BLUR: AtomicBool = AtomicBool::new(false);
 /// What the renderer draw needs, located once per process.
 #[cfg(windows)]
-static FOUND: OnceLock<DirectxClear> = OnceLock::new();
+pub(super) static FOUND: OnceLock<DirectxClear> = OnceLock::new();
 /// Sunbird's themes folder, for `@image` files.
 static THEMES: Mutex<Option<PathBuf>> = Mutex::new(None);
 
