@@ -599,7 +599,7 @@ fn edited_timestamp(snapshot: &str) -> Option<String> {
    }
 }
 
-fn remember(message: &Message) -> bool {
+fn remember(message: &Message, options: &Options) -> bool {
    let (Some(id), Some(content), Some(snapshot)) =
       (message.id(), message.content(), slim_json(message, None))
    else {
@@ -607,9 +607,8 @@ fn remember(message: &Message) -> bool {
    };
    let user = message.author();
    let author = user.as_ref().and_then(|author| author.id());
-   let options = Options::load();
    STATE.with_borrow_mut(|state| {
-      if own(&options, author, state.account) {
+      if own(options, author, state.account) {
          state.record_ignored(message);
          return false;
       }
@@ -771,18 +770,18 @@ fn save() {
       }
       rows
    });
-   while !rows.is_empty() && rows.to_json().len() > SAVED_CHARS {
-      let drop = rows.len().div_ceil(8);
-      rows.drain(..drop);
-   }
    let key = format!("{SAVED}{account}");
-   if rows.is_empty() {
-      storage::delete(&key);
-      return;
+   while !rows.is_empty() {
+      let json = rows.to_json();
+      if json.len() <= SAVED_CHARS {
+         if let Err(err) = storage::set(&key, &json) {
+            write(Level::Warn, &format!("saving history: {err}"));
+         }
+         return;
+      }
+      rows.drain(..rows.len().div_ceil(8));
    }
-   if let Err(err) = storage::set(&key, &rows.to_json()) {
-      write(Level::Warn, &format!("saving history: {err}"));
-   }
+   storage::delete(&key);
 }
 
 fn last_at_row(row: &SavedRow) -> u64 {
@@ -1604,7 +1603,7 @@ struct MessageLogger;
 #[sunbird_sdk::plugin(
    grants: [rewrite, discord_write],
    description: "Keeps deleted messages and edit history",
-   version: "0.5.0",
+   version: "0.5.1",
    min_sunbird: "2026.12.20.1653",
    author: "amaanq",
    tags: Hook,
@@ -1749,7 +1748,7 @@ impl Plugin for MessageLogger {
             if ignored(&options, &message) {
                STATE.with_borrow_mut(|state| state.record_ignored(&message));
             } else {
-               remember(&message);
+               remember(&message, &options);
             }
             Verdict::Keep
          },
@@ -1813,7 +1812,7 @@ impl Plugin for MessageLogger {
                   at,
                });
             }
-            let keep_attachments = Options::load().keep_attachments;
+            let keep_attachments = options.keep_attachments;
             if !removed.is_empty() && keep_attachments {
                let original = old
                   .as_ref()
@@ -1947,146 +1946,144 @@ impl Plugin for MessageLogger {
 
    fn render(tag: Hook, id: Snowflake) -> Option<Rendered> {
       bind(current_user());
-      let options = Options::load();
-      let entry = STATE.with_borrow(|state| {
-         state
-            .seen
-            .get(&id)
-            .filter(|entry| !excluded_entry(&options, entry, state.account))
-            .cloned()
-      })?;
-      match tag {
-         Hook::History => {
-            if !options.keep_edits
-               || !options.inline_edits
-               || entry.changes.is_empty()
-               || EDITS.with_borrow(Option::is_some)
-            {
-               return None;
-            }
-            let color = entry.deleted_at.is_some().then_some(RED);
-            if HOST_MARKUP.get() {
-               return Some(Rendered {
+      STATE.with_borrow(|state| {
+         let entry = state.seen.get(&id)?;
+         let edits = matches!(tag, Hook::History | Hook::Edits);
+         if (edits && entry.changes.is_empty()) || (!edits && entry.deleted_at.is_none()) {
+            return None;
+         }
+         let options = Options::load();
+         if (edits && (!options.keep_edits || !options.inline_edits))
+            || excluded_entry(&options, entry, state.account)
+         {
+            return None;
+         }
+         match tag {
+            Hook::History => {
+               if EDITS.with_borrow(Option::is_some) {
+                  return None;
+               }
+               let color = entry.deleted_at.is_some().then_some(RED);
+               if HOST_MARKUP.get() {
+                  return Some(Rendered {
+                     pieces: vec![Piece {
+                        text: history_markup(entry),
+                        color,
+                        icons: Vec::new(),
+                     }],
+                     tint: None,
+                  });
+               }
+               let guild = entry.guild;
+               let (text, missing) = NAMES.with_borrow_mut(|names| {
+                  // Asked per server, so a user named elsewhere still gets this
+                  // server's nickname.
+                  let mut missing = false;
+                  for mention in history_mentions(entry) {
+                     missing |= names.asked.insert((guild.unwrap_or(0), mention));
+                  }
+                  (history_text(entry, &InGuild { names, guild }), missing)
+               });
+               if missing {
+                  defer(Hook::Names.into(), id);
+               }
+               Some(Rendered {
                   pieces: vec![Piece {
-                     text: history_markup(&entry),
+                     text,
                      color,
                      icons: Vec::new(),
                   }],
-                  tint: None,
-               });
-            }
-            let guild = entry.guild;
-            let (text, missing) = NAMES.with_borrow_mut(|names| {
-               // Asked per server, so a user named elsewhere still gets this
-               // server's nickname.
-               let mut missing = false;
-               for mention in history_mentions(&entry) {
-                  missing |= names.asked.insert((guild.unwrap_or(0), mention));
-               }
-               (history_text(&entry, &InGuild { names, guild }), missing)
-            });
-            if missing {
-               defer(Hook::Names.into(), id);
-            }
-            Some(Rendered {
-               pieces: vec![Piece {
-                  text,
-                  color,
-                  icons: Vec::new(),
-               }],
-               tint:   None,
-            })
-         },
-         Hook::Deleted | Hook::DeletedText | Hook::Row | Hook::Media
-            if PLAIN.with_borrow(|plain| plain.contains(&id)) =>
-         {
-            None
-         },
-         Hook::Deleted => {
-            let at = entry.deleted_at?;
-            let (label, at, color) = match entry.silent_at {
-               Some(silent) => ("Silently deleted", silent, YELLOW),
-               // Desktop shows a delete by its style alone, as Vencord does.
-               None if DELETED_TEXT.with_borrow(Option::is_some) => return None,
-               None => ("Deleted", at, RED),
-            };
-            Some(Rendered {
-               pieces: vec![Piece {
-                  text:  if HOST_MARKUP.get() {
-                     format!("{label} · <t:{}:t>", at / 1000)
-                  } else {
-                     format!("{label} · {}", clock(at))
-                  },
-                  color: Some(color),
-                  icons: Vec::new(),
-               }],
-               tint:   DELETED_TEXT.with_borrow(Option::is_none).then_some(RED),
-            })
-         },
-         Hook::DeletedText => {
-            entry.deleted_at?;
-            let overlay =
-               options.delete_style == DeleteStyle::Overlay && ROW.with_borrow(Option::is_some);
-            (!overlay).then(|| {
-               Rendered {
-                  pieces: Vec::new(),
-                  tint:   Some(RED),
-               }
-            })
-         },
-         Hook::Row => {
-            entry.deleted_at?;
-            (options.delete_style == DeleteStyle::Overlay).then(|| {
-               Rendered {
-                  pieces: Vec::new(),
-                  tint:   Some(RED_OVERLAY),
-               }
-            })
-         },
-         Hook::Toolbar | Hook::Media => {
-            entry.deleted_at.map(|_| {
-               Rendered {
-                  pieces: Vec::new(),
                   tint:   None,
+               })
+            },
+            Hook::Deleted | Hook::DeletedText | Hook::Row | Hook::Media
+               if PLAIN.with_borrow(|plain| plain.contains(&id)) =>
+            {
+               None
+            },
+            Hook::Deleted => {
+               let at = entry.deleted_at?;
+               let (label, at, color) = match entry.silent_at {
+                  Some(silent) => ("Silently deleted", silent, YELLOW),
+                  // Desktop shows a delete by its style alone, as Vencord does.
+                  None if DELETED_TEXT.with_borrow(Option::is_some) => return None,
+                  None => ("Deleted", at, RED),
+               };
+               Some(Rendered {
+                  pieces: vec![Piece {
+                     text:  if HOST_MARKUP.get() {
+                        format!("{label} · <t:{}:t>", at / 1000)
+                     } else {
+                        format!("{label} · {}", clock(at))
+                     },
+                     color: Some(color),
+                     icons: Vec::new(),
+                  }],
+                  tint:   DELETED_TEXT.with_borrow(Option::is_none).then_some(RED),
+               })
+            },
+            Hook::DeletedText => {
+               entry.deleted_at?;
+               let overlay =
+                  options.delete_style == DeleteStyle::Overlay && ROW.with_borrow(Option::is_some);
+               (!overlay).then(|| {
+                  Rendered {
+                     pieces: Vec::new(),
+                     tint:   Some(RED),
+                  }
+               })
+            },
+            Hook::Row => {
+               entry.deleted_at?;
+               (options.delete_style == DeleteStyle::Overlay).then(|| {
+                  Rendered {
+                     pieces: Vec::new(),
+                     tint:   Some(RED_OVERLAY),
+                  }
+               })
+            },
+            Hook::Toolbar | Hook::Media => {
+               entry.deleted_at.map(|_| {
+                  Rendered {
+                     pieces: Vec::new(),
+                     tint:   None,
+                  }
+               })
+            },
+            Hook::Edits => {
+               let guild = entry.guild;
+               let (pieces, missing) = NAMES.with_borrow_mut(|names| {
+                  let mut missing = false;
+                  for mention in history_mentions(entry) {
+                     missing |= names.asked.insert((guild.unwrap_or(0), mention));
+                  }
+                  let names = InGuild { names, guild };
+                  let at = now();
+                  let pieces = entry
+                     .changes
+                     .iter()
+                     .map(|change| {
+                        Piece {
+                           text:  if change.removed {
+                              format!("Removed {}", change.text)
+                           } else {
+                              markup::plain(&change.text, &names, at)
+                           },
+                           color: None,
+                           icons: Vec::new(),
+                        }
+                     })
+                     .collect::<Vec<_>>();
+                  (pieces, missing)
+               });
+               if missing {
+                  defer(Hook::Names.into(), id);
                }
-            })
-         },
-         Hook::Edits => {
-            if !options.keep_edits || !options.inline_edits {
-               return None;
-            }
-            let guild = entry.guild;
-            let (pieces, missing) = NAMES.with_borrow_mut(|names| {
-               let mut missing = false;
-               for mention in history_mentions(&entry) {
-                  missing |= names.asked.insert((guild.unwrap_or(0), mention));
-               }
-               let names = InGuild { names, guild };
-               let at = now();
-               let pieces = entry
-                  .changes
-                  .iter()
-                  .map(|change| {
-                     Piece {
-                        text:  if change.removed {
-                           format!("Removed {}", change.text)
-                        } else {
-                           markup::plain(&change.text, &names, at)
-                        },
-                        color: None,
-                        icons: Vec::new(),
-                     }
-                  })
-                  .collect::<Vec<_>>();
-               (pieces, missing)
-            });
-            if missing {
-               defer(Hook::Names.into(), id);
-            }
-            (!pieces.is_empty()).then_some(Rendered { pieces, tint: None })
-         },
-         _ => None,
-      }
+               Some(Rendered { pieces, tint: None })
+            },
+            _ => None,
+         }
+      })
    }
 
    async fn discord_rewrite_response(
@@ -2118,7 +2115,7 @@ impl Plugin for MessageLogger {
                if ignored(&options, &message) {
                   STATE.with_borrow_mut(|state| state.record_ignored(&message));
                } else {
-                  refreshed |= remember(&message);
+                  refreshed |= remember(&message, &options);
                }
             }
             if refreshed {
