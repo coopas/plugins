@@ -1,6 +1,6 @@
 [package]
 name              = "message-logger"
-version           = "0.5.0"
+version           = "0.6.0"
 edition.workspace = true
 publish.workspace = true
 
@@ -8,4 +8,4 @@ publish.workspace = true
 crate-type = [ "cdylib" ]
 
 [dependencies]
-sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "40a3330b65893dbc3808ac343fc8c42a057e7bc0" }
+sunbird-sdk = { git = "https://github.com/sunbird-tools/sunbird", rev = "cdec3eb97afc9db66ec8cce32b023ae900bc2626" }

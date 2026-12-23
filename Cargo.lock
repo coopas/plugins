@@ -139,9 +139,9 @@ dependencies = [
 
 [[package]]
 name = "message-logger"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
- "sunbird-sdk 0.8.5 (git+https://github.com/sunbird-tools/sunbird?rev=40a3330b65893dbc3808ac343fc8c42a057e7bc0)",
+ "sunbird-sdk 0.8.7 (git+https://github.com/sunbird-tools/sunbird?rev=cdec3eb97afc9db66ec8cce32b023ae900bc2626)",
 ]
 
 [[package]]
@@ -204,7 +204,7 @@ dependencies = [
 name = "role-color-everywhere"
 version = "0.3.0"
 dependencies = [
- "sunbird-sdk 0.8.7",
+ "sunbird-sdk 0.8.7 (git+https://github.com/sunbird-tools/sunbird?rev=5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05)",
 ]
 
 [[package]]
@@ -328,7 +328,17 @@ name = "sunbird-sdk"
 version = "0.8.7"
 source = "git+https://github.com/sunbird-tools/sunbird?rev=5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05#5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05"
 dependencies = [
- "sunbird-sdk-macros 0.8.7",
+ "sunbird-sdk-macros 0.8.7 (git+https://github.com/sunbird-tools/sunbird?rev=5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05)",
+ "talc",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "sunbird-sdk"
+version = "0.8.7"
+source = "git+https://github.com/sunbird-tools/sunbird?rev=cdec3eb97afc9db66ec8cce32b023ae900bc2626#cdec3eb97afc9db66ec8cce32b023ae900bc2626"
+dependencies = [
+ "sunbird-sdk-macros 0.8.7 (git+https://github.com/sunbird-tools/sunbird?rev=cdec3eb97afc9db66ec8cce32b023ae900bc2626)",
  "talc",
  "wit-bindgen",
 ]
@@ -385,6 +395,18 @@ dependencies = [
 name = "sunbird-sdk-macros"
 version = "0.8.7"
 source = "git+https://github.com/sunbird-tools/sunbird?rev=5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05#5ab005699dbdf9d6b1c1c9f0370e425c82cf2f05"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn",
+]
+
+[[package]]
+name = "sunbird-sdk-macros"
+version = "0.8.7"
+source = "git+https://github.com/sunbird-tools/sunbird?rev=cdec3eb97afc9db66ec8cce32b023ae900bc2626#cdec3eb97afc9db66ec8cce32b023ae900bc2626"
 dependencies = [
  "proc-macro2",
  "quote",
