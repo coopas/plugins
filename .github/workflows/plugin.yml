@@ -60,6 +60,12 @@ jobs:
             target: aarch64-apple-darwin
             ext: dylib
             rustflags: ""
+          # Built on Linux with the runner's NDK, so its tests can't run there.
+          - platform: android-arm64
+            os: ubuntu-latest
+            target: aarch64-linux-android
+            ext: so
+            rustflags: ""
     defaults:
       run:
         shell: bash
@@ -96,6 +102,14 @@ jobs:
           RELEASE_RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
           set -euo pipefail
+          test=(test)
+          if [ "$PLATFORM" = android-arm64 ]; then
+            bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+            export AR_aarch64_linux_android="$bin/llvm-ar"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+            test=(test --no-run)
+          fi
           for manifest in "$PLUGIN/native/Cargo.toml"; do
             [ -f "$manifest" ] || continue
             dir="${manifest%/Cargo.toml}"
@@ -103,7 +117,7 @@ jobs:
             (
               cd "$dir"
               cargo +stable clippy --locked --target "$TARGET" --all-targets -- -D warnings
-              cargo +stable test --locked --target "$TARGET"
+              cargo +stable "${test[@]}" --locked --target "$TARGET"
               RUSTFLAGS="$RELEASE_RUSTFLAGS" cargo +stable build --locked --release --target "$TARGET"
               shopt -s nullglob
               libs=("target/$TARGET/release/"*."$EXT")
