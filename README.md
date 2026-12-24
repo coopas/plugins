@@ -1,6 +1,6 @@
 # feather (build)
 
-The installable build of [feather](https://github.com/coopas/plugins/tree/feather/feather), built from 8970502, the commit in [sunbird-tools/plugins#40](https://github.com/sunbird-tools/plugins/pull/40). Windows x64 and Linux x64.
+The installable build of [feather](https://github.com/coopas/plugins/tree/feather/feather), built from 3cb4bb5, the commit in [sunbird-tools/plugins#40](https://github.com/sunbird-tools/plugins/pull/40). Windows x64 and Linux x64.
 
 Install in Sunbird: Settings → Sunbird → Plugins → Install from URL:
 
@@ -8,7 +8,7 @@ Install in Sunbird: Settings → Sunbird → Plugins → Install from URL:
 https://raw.githubusercontent.com/coopas/plugins/feather-dist/feather.wasm
 ```
 
-`feather.wasm` downloads its native library from the [feather-v0.2.0 release](https://github.com/coopas/plugins/releases/tag/feather-v0.2.0) and refuses it unless its SHA-256 matches:
+`feather.wasm` downloads its native library from the [feather-v0.3.0 release](https://github.com/coopas/plugins/releases/tag/feather-v0.3.0) and refuses it unless its SHA-256 matches:
 
-- Windows: `b7095101747e5cb72253a77e1306e7f6c247ad6533be2e5672f3b74f31928a36`
-- Linux: `fb29bbbac7acbdd1222759d389994d8e2d9d4c54977fa461824e737c45f50e51`
+- Windows: `2235e51535ac94c4773c7a32e6d87939a36631fa3c2ce72f399b6299c9dfcf62`
+- Linux: `4823b13ab49950f89c368c461f02dbb6a2e76a1eb0ebca6308168327100ac45a`
