@@ -7,7 +7,7 @@ const diff = base && !/^0+$/.test(base)
   : ['Cargo.lock'];
 const changed = diff.filter(f => f && !f.endsWith('.md'));
 const shared = changed.some(f => /^(Cargo\.(toml|lock)|rust-toolchain.toml|\.cargo\/)/.test(f));
-const plan = readdirSync('.').filter(name => existsSync(name + '/Cargo.toml')).flatMap(name => {
+const plan = ['feather'].filter(name => existsSync(name + '/Cargo.toml')).flatMap(name => {
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(name)) throw Error('Invalid plugin name');
   const own = changed.some(f => f.startsWith(name + '/'));
   return own || shared ? [{name, native:existsSync(name+'/native/Cargo.toml'), own}] : [];

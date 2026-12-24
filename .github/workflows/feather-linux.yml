@@ -1,0 +1,116 @@
+name: feather-linux
+on:
+  push:
+    branches: [feather-ci-030]
+permissions:
+  contents: read
+env:
+  TARGET: x86_64-unknown-linux-gnu
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: clippy
+            run: cargo +stable clippy --locked --target $TARGET --all-targets -- -D warnings
+          - name: test
+            run: |
+              cargo +stable test --locked --target $TARGET
+              mkdir out; cp $(cargo +stable test --locked --target $TARGET --no-run --message-format=json | jq -r 'select(.executable != null) | .executable') out/tests
+          - name: red
+            run: |
+              sed -i 's/answer.is_pending() \&\&/false \&\&/' src/picker/portal.rs
+              git diff --exit-code src/picker/portal.rs && exit 1
+              ! timeout 60 cargo +stable test --locked --target $TARGET goes_away
+          - name: build
+            run: |
+              cargo +stable build --locked --release --target $TARGET
+              so=target/$TARGET/release/libfeather_native.so
+              echo "strong glibc needs:"; objdump -T $so | grep -v ' w ' | grep -oP 'GLIBC_\K[0-9.]+' | sort -Vu | tail -2
+              ls -l $so; mkdir out; cp $so out/; cp ../../ci/drive.py out/
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy --target $TARGET
+      - run: ${{ matrix.run }}
+        working-directory: feather/native
+      - if: matrix.name == 'test' || matrix.name == 'build'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: feather-${{ matrix.name }}
+          path: feather/native/out
+          if-no-files-found: error
+
+  distro:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:22.04", get: "apt-get update -q && apt-get install -qy python3 ca-certificates" }
+          - { image: "debian:12", get: "apt-get update -q && apt-get install -qy python3" }
+          - { image: "debian:13", get: "apt-get update -q && apt-get install -qy python3" }
+          - { image: "fedora:latest", get: "dnf install -qy python3" }
+          - { image: "archlinux:latest", get: "pacman -Sy --noconfirm python" }
+          - { image: "archlinux:latest", get: "pacman -Syu --noconfirm python ffmpeg", own: "yes" }
+          - { image: "opensuse/tumbleweed:latest", get: "zypper -nq install python3" }
+          - { image: "rockylinux:9", get: "dnf install -qy python3" }
+    name: ${{ matrix.image }}${{ matrix.own && ' with ffmpeg' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: feather-*
+          merge-multiple: true
+          path: f
+      - run: |
+          chmod +x f/tests
+          docker run --rm -v "$PWD/f:/f" ${{ matrix.image }} sh -ec '
+            (${{ matrix.get }}) >/dev/null 2>&1
+            ldd --version | head -1
+            python3 /f/drive.py /f/libfeather_native.so - 0
+            /f/tests --include-ignored
+            ls /tmp/feather-test-data 2>/dev/null || echo "nothing downloaded"
+            [ -z "${{ matrix.own }}" ] || [ ! -e /tmp/feather-test-data ]'
+
+  dialog:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dialog: [zenity, kdialog, portal]
+    name: ${{ matrix.dialog }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: feather-build
+          path: f
+      - run: |
+          sudo apt-get update -q >/dev/null
+          pkg=${{ matrix.dialog }}; [ $pkg = portal ] && pkg="xdg-desktop-portal xdg-desktop-portal-gtk"
+          sudo apt-get install -qy xvfb openbox xdotool dbus-x11 imagemagick $pkg >/dev/null 2>&1
+          which zenity kdialog || true
+          mkdir -p ~/.config/xdg-desktop-portal "$HOME/meus videos"
+          printf '[preferred]\ndefault=gtk\n' > ~/.config/xdg-desktop-portal/portals.conf
+          file="$HOME/meus videos/50%dados.log"
+          seq 1 3000000 > "$file"; ls -l "$file"
+          cat > run.sh <<R
+          openbox & sleep 1
+          dbus-monitor --session > bus.txt 2>&1 &
+          [ ${{ matrix.dialog }} = portal ] && { G_MESSAGES_DEBUG=all /usr/libexec/xdg-desktop-portal-gtk -v > gtk.txt 2>&1 & sleep 1; G_MESSAGES_DEBUG=all /usr/libexec/xdg-desktop-portal -v > portal.txt 2>&1 & sleep 2; }
+          python3 f/drive.py f/libfeather_native.so "$file" 9000000 || { import -window root shot.png; tail -40 gtk.txt portal.txt; grep -E "FileChooser|Request|Response|NameLost|uris|file:" -A6 bus.txt | tail -90; exit 1; }
+          R
+          XDG_CURRENT_DESKTOP=GNOME timeout 150 xvfb-run -a -s "-screen 0 1280x900x24" dbus-run-session -- bash run.sh
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: shot-${{ matrix.dialog }}
+          path: shot*.png
